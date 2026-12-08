@@ -150,6 +150,11 @@ test('new theme colours must be their own, unless kept on purpose', () => {
   assert.ok(found.some((line) => line.startsWith('theme colour palette.accent #3b82f6')));
   assert.ok(!found.some((line) => line.includes('palette.ink')), 'kept colour flagged');
   assert.ok(!found.some((line) => line.includes('palette.background')), 'own colour flagged');
+
+  // Looser: only a copy of a stock colour fails.
+  const loose = regressions(now, { ...now, tokens: {} }, { ...config, newThemeColours: 'not-stock' });
+  assert.ok(loose.some((line) => line.startsWith('theme colour palette.accent #3b82f6')));
+  assert.ok(!loose.some((line) => line.includes('palette.warn')), 'near copy flagged when only stock should be');
 });
 
 test('command line: --colours', () => {

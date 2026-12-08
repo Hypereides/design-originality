@@ -45,6 +45,9 @@ export const DEFAULTS = {
   // name: { "palette.ink": "#111827" } or { "palette.ink": { "hex": "#111827", "why": "..." } }.
   // Kept by hex, so changing one gets it judged again.
   kept: {},
+  // What a new or changed theme colour must be for --check to pass: "own" (the
+  // own distance from every stock colour) or "not-stock" (only not a copy of one).
+  newThemeColours: 'own',
   baseline: 'originality-baseline.json',
   phrases: [], // more stock phrases, as regular expressions
   fonts: [], // more overused font families
@@ -72,7 +75,9 @@ export function loadConfig(root = process.cwd(), file) {
   const path = file ? resolve(file) : join(root, 'originality.config.json');
   if (file && !existsSync(path)) throw new Error(`no config at ${path}`);
   const own = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
-  return { ...DEFAULTS, ...own, thresholds: { ...DEFAULTS.thresholds, ...own.thresholds } };
+  const config = { ...DEFAULTS, ...own, thresholds: { ...DEFAULTS.thresholds, ...own.thresholds } };
+  if (!['own', 'not-stock'].includes(config.newThemeColours)) throw new Error(`newThemeColours is "own" or "not-stock", not "${config.newThemeColours}"`);
+  return config;
 }
 
 // ---------------------------------------------------------------- colour maths
@@ -606,7 +611,10 @@ export function regressions(now, baseline, config = DEFAULTS) {
   for (const [name, token] of Object.entries(now.tokens)) {
     if (baseline.tokens?.[name]?.hex === token.hex) continue; // unchanged: listed in the report, not a new failure
     if (keptHex(config, name) === token.hex) continue; // kept on purpose, listed in the report
-    if (token.verdict !== 'own') out.push(`theme colour ${name} ${token.hex} is ΔE ${token.distance} from ${token.nearest}; a new theme colour needs ${token.needs}+`);
+    const strict = config.newThemeColours === 'own';
+    if (strict ? token.verdict !== 'own' : token.verdict === 'stock') {
+      out.push(`theme colour ${name} ${token.hex} is ΔE ${token.distance} from ${token.nearest}; a new theme colour needs ${strict ? token.needs : Math.min(config.thresholds.stock, token.needs)}+`);
+    }
   }
   const rose = (what, before = 0, after = 0, hint = '') => {
     if (after > before) out.push(`${what} went up: ${before} → ${after}${hint}`);
