@@ -3,14 +3,15 @@
   "kept": {
     "palette.text": { "hex": "#111827", "why": "picked on purpose after comparing three greys" }
   },
+  "newThemeColours": "own",
   "include": ["src", "app"],
-  "exclude": ["node_modules", "vendor", "dist", "build", "out", "coverage", "android", "ios", "__tests__", "__mocks__"],
+  "exclude": ["node_modules", "vendor", "dist", "build", "out", "coverage", "storybook-static", "android", "ios", "__tests__", "__mocks__", "__fixtures__", "test", "tests", "e2e", "cypress", "playwright", "fixtures", "scripts"],
   "extensions": ["js", "jsx", "ts", "tsx", "html", "css", "md"],
   "baseline": "originality-baseline.json",
-  "phrases": ["\\bworld[- ]class\\b"],
+  "phrases": ["\\bbest[- ]in[- ]class\\b"],
   "fonts": ["Fira Sans"],
   "stockColours": { "Our old brand": { "green": "#2e7d32" } },
   "ignoreStockSets": [],
   "tailwindClasses": true,
-  "thresholds": { "stock": 3, "own": 8, "whiteLightness": 88, "ownWhite": 4, "blackLightness": 30, "blackChroma": 10, "ownBlack": 6 }
+  "thresholds": { "stock": 3, "own": 8, "copy": 1, "whiteLightness": 88, "ownWhite": 4, "blackLightness": 30, "blackChroma": 10, "ownBlack": 6 }
 }

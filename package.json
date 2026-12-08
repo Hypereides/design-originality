@@ -1,6 +1,6 @@
 {
   "name": "design-originality",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Measures how close an interface sits to stock, template and AI-default choices: colours, fonts, copy, gradients, icons.",
   "type": "module",
