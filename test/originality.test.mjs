@@ -134,27 +134,39 @@ test('finds the theme of a project with no settings', () => {
     '@layer base .dark --background stock', '@layer base .dark --primary stock',
   ]);
   assert.equal(now.tokens['@layer base :root --primary'].hex, toHex('hsl(262.1 83.3% 57.8%)'));
-  // What's left in the style file, and a file named tokens that isn't a theme.
-  assert.equal(now.colours.literals, 2);
+  // What's left in the style file (a badge and two gradients), and a file named tokens that isn't a theme.
+  assert.equal(now.colours.literals, 6);
   assert.equal(now.colours.files, 2);
 });
 
 test('Tailwind classes whose colour the project redefines are not stock', (t) => {
   // theme.extend.colors.blue[500] and @theme { --color-rose-*: initial }.
   const now = scan(TEMPLATE, loadConfig(TEMPLATE));
-  assert.equal(now.colours.tailwindClasses, 2); // text-blue-600, text-slate-600
-  assert.equal(now.colours.tailwindRedefined, 2); // bg-blue-500, bg-rose-100
+  assert.equal(now.colours.tailwindClasses, 3); // text-blue-600, from-purple-600, text-slate-600
+  assert.equal(now.colours.tailwindRedefined, 3); // bg-blue-500, to-blue-500, bg-rose-100
 
   // theme.colors replaces the whole palette, except what points back to it.
   const dir = copyFixture(t, TEMPLATE);
   writeFileSync(join(dir, 'tailwind.config.ts'), "import colors from 'tailwindcss/colors';\nexport default { theme: { colors: { blue: colors.blue, ink: '#1d1d1f' } } };\n");
   const replaced = scan(dir, loadConfig(dir));
-  assert.equal(replaced.colours.tailwindClasses, 2); // bg-blue-500, text-blue-600
-  assert.equal(replaced.colours.tailwindRedefined, 2);
+  assert.equal(replaced.colours.tailwindClasses, 3); // the blues
+  assert.equal(replaced.colours.tailwindRedefined, 3);
 
   // Spreading the default palette keeps it.
   writeFileSync(join(dir, 'tailwind.config.ts'), "export default { theme: { colors: { ...colors, ink: '#1d1d1f' } } };\n");
-  assert.equal(scan(dir, loadConfig(dir)).colours.tailwindClasses, 3); // all but bg-rose-100
+  assert.equal(scan(dir, loadConfig(dir)).colours.tailwindClasses, 5); // all but bg-rose-100
+});
+
+test('finds the template look: gradient text, glass, purple gradients, emoji, stock shapes of copy', () => {
+  const now = scan(TEMPLATE, loadConfig(TEMPLATE));
+  // A Tailwind gradient and two CSS ones; the orange-to-red one isn't purple.
+  assert.equal(now.shape.gradients, 3);
+  assert.equal(now.shape.purpleGradients, 2);
+  // bg-clip-text, and the CSS pair with and without -webkit- counted once; the same for glass.
+  assert.equal(now.shape.gradientText, 2);
+  assert.equal(now.shape.glass, 2);
+  assert.equal(now.emoji, 1);
+  assert.deepEqual(now.phrases.map((p) => p.phrase), ["it's not just a", 'ready to get started?', 'join thousands of']);
 });
 
 test('an unchanged project has no regressions; new findings do', () => {
@@ -166,11 +178,24 @@ test('an unchanged project has no regressions; new findings do', () => {
   now.phrases.push({ file: 'src/Home.tsx', line: 9, phrase: 'unleash', text: 'Unleash it again' });
   now.colours.tailwindClasses += 1;
   now.emDashes += 1;
+  now.emoji += 1;
+  now.shape.glass += 1;
   now.fonts.push({ family: 'Montserrat', overused: true, files: 1 });
   const found = regressions(now, baseline, config);
-  assert.equal(found.length, 4);
+  assert.equal(found.length, 6);
   assert.match(found.join('\n'), /stock phrase "unleash" at src\/Home\.tsx:9/);
   assert.match(found.join('\n'), /overused font added: Montserrat/);
+});
+
+test('a baseline from before a measure existed starts that measure at the next baseline', () => {
+  const config = loadConfig(FIXTURE);
+  const now = scan(FIXTURE, config);
+  const old = structuredClone(now);
+  delete old.emoji;
+  delete old.shape.glass;
+  now.emoji += 2;
+  now.shape.glass += 1;
+  assert.deepEqual(regressions(now, old, config), []);
 });
 
 test('new theme colours must be their own, unless kept on purpose', () => {

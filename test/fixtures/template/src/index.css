@@ -20,3 +20,12 @@
 }
 
 .badge { color: #2f6b4f; --ring: var(--primary); }
+
+.hero-title {
+  background: linear-gradient(90deg, #7c3aed, #3b82f6);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.glass { -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
+.warm { background: linear-gradient(#f97316, #ef4444); }

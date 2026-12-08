@@ -442,7 +442,21 @@ export const STOCK_PHRASES = [
   /\bunparalleled\b/i, /\brobust\b/i, /\btapestry\b/i, /\ba testament to\b/i, /\bever[- ]evolving\b/i, /\bnavigat(?:e|ing) the complexities\b/i,
   /\bmeticulous(?:ly)?\b/i, /\bit's worth noting\b/i, /\bplays? a (?:crucial|pivotal|vital) role\b/i, /\bat your fingertips\b/i,
   /\breimagin(?:e|ed|ing)\b/i, /\bbeautifully (?:designed|crafted|simple)\b/i, /\bblazing(?:ly)? fast\b/i, /\bfrictionless\b/i,
+  // The shapes machine-written copy falls into, not only its words.
+  /\bit['’]?s not just (?:a|an|about)\b/i, /(?<!\bit['’]?s )\bnot just (?:a|an|another) [\w-]+(?: [\w-]+)?\s*[,;:—–-]+\s*(?:it['’]?s|it is|but)\b/i,
+  /\bmore than just (?:a|an)\b/i, /\bit['’]?s not about [^.,;]+[,;—–]\s*it['’]?s about\b/i, /\bwhere \w+ meets \w+\b/i,
+  /\bready to [^.?!]{3,40}\?/i, /\bjoin (?:thousands|millions|hundreds) of\b/i,
+  /\bjoin (?:over |more than )?\d[\d,.]*\s*[km]?\+? (?:\w+ )?(?:users|people|teams|customers|creators|members|athletes)\b/i,
+  /\b(?:trusted|loved) by (?:thousands|millions|teams|leading|over|\d)/i, /\bthe future of\b/i, /\bstreamlin(?:e|es|ed|ing)\b/i,
+  /\bredefin(?:e|es|ed|ing)\b/i, /\bhassle[- ]free\b/i, /\bskyrocket/i, /\bturbocharge/i, /\bstay ahead of the (?:curve|competition|game)\b/i,
+  /\bin the realm of\b/i, /\b(?:ever-changing|rapidly evolving|digital|modern|competitive) landscape\b/i, /\bholistic\b/i,
+  /\btransformative\b/i, /\beverything you need,? (?:in one place|to succeed|and more)\b/i, /\bnext-gen(?:eration)?\b/i,
+  /\bworld[- ]class\b/i, /\b(?:to|reach) new heights\b/i, /\bstunning\b/i, /\bsleek\b/i, /\bresonates? with\b/i,
+  /\bvibrant community\b/i, /\bcrafted with (?:care|love|passion)\b/i, /\bsecret sauce\b/i,
 ];
+
+// Emoji as emoji (not ©, ™ or ✓, which are text unless asked otherwise).
+const EMOJI = /\p{Emoji_Presentation}|\p{Extended_Pictographic}️/gu;
 
 const hasWords = (text) => /[a-z] [a-z]/i.test(text);
 
@@ -535,6 +549,51 @@ export const STOCK_ICON_SETS = {
 };
 
 const GRADIENT = /<(?:[Ll]inear|[Rr]adial)Gradient\b|\b(?:linear|radial|conic)-gradient\(|\bbg-(?:gradient-to|linear-to|linear|radial|conic)(?:-[a-z0-9]+)*\b/g;
+// Headline text filled with a gradient, and frosted glass: two of the first things a template reaches for.
+const GRADIENT_TEXT = /\bbg-clip-text\b|(?:-webkit-)?background-clip\s*:\s*text\b|(?:Webkit|webkit)?[Bb]ackgroundClip\s*:\s*['"]text['"]/g;
+const GLASS = /\bbackdrop-blur(?:-[a-z0-9]+)?\b|(?:-webkit-)?backdrop-filter\s*:[^;}]*blur\(|(?:Webkit|webkit)?[Bb]ackdropFilter\s*:\s*['"`][^'"`]*blur\(|<BlurView\b/g;
+
+/** Matches of `re`, with matches less than `gap` characters apart counted once (a prefixed and plain pair). */
+function countApart(src, re, gap = 200) {
+  let count = 0, last = -Infinity;
+  for (const m of src.matchAll(re)) {
+    if (m.index - last > gap) count += 1;
+    last = m.index;
+  }
+  return count;
+}
+
+// The purple-to-blue (or to pink) gradient: by Lab hue, violet to fuchsia is 295° to 330°,
+// and its partners run from cyan (about 220°) round to pink and rose (about 25°).
+const PURPLE_HUES = ['purple', 'violet', 'indigo', 'fuchsia'];
+const PARTNER_HUES = [...PURPLE_HUES, 'blue', 'sky', 'cyan', 'pink', 'rose'];
+const labHue = (hex) => {
+  const [, a, b] = toLab(hex);
+  return { hue: ((Math.atan2(b, a) * 180) / Math.PI + 360) % 360, chroma: Math.hypot(a, b) };
+};
+function purpleGradient(colours) {
+  const stops = colours.map(toHex).filter(Boolean).map(labHue).filter((s) => s.chroma > 30);
+  if (stops.length < 2 || !stops.some((s) => s.hue >= 295 && s.hue <= 330)) return false;
+  if (!stops.every((s) => s.hue >= 215 || s.hue <= 25)) return false;
+  const hues = stops.map((s) => (s.hue <= 25 ? s.hue + 360 : s.hue));
+  return Math.max(...hues) - Math.min(...hues) >= 15;
+}
+
+/** Gradients that run purple to blue or pink: Tailwind from/via/to classes on a line, CSS gradients, LinearGradient colours. */
+function purpleGradients(src) {
+  let count = 0;
+  for (const line of src.split('\n')) {
+    const hues = [...line.matchAll(/\b(?:from|via|to)-([a-z]+)-(?:50|[1-9]00|950)\b/g)].map((m) => m[1]);
+    if (new Set(hues).size >= 2 && hues.every((h) => PARTNER_HUES.includes(h)) && hues.some((h) => PURPLE_HUES.includes(h))) count += 1;
+  }
+  for (const m of src.matchAll(/\b(?:linear|radial|conic)-gradient\(/g)) {
+    if (purpleGradient(braced(src, m.index + m[0].length - 1).match(COLOUR_RE) || [])) count += 1;
+  }
+  for (const [, list] of src.matchAll(/<(?:[Ll]inear|[Rr]adial)Gradient\b[^>]*?colors=\{\s*\[([^\]]*)\]/g)) {
+    if (purpleGradient(list.match(COLOUR_RE) || [])) count += 1;
+  }
+  return count;
+}
 // Corner radii as written: style objects, CSS, and sized Tailwind classes (a bare
 // "rounded" is too often an ordinary word to count).
 const RADIUS = /borderRadius:\s*(\d+(?:\.\d+)?)|border-radius:\s*([\d.]+(?:px|rem|em|%)?)|\b(rounded(?:-[trblse]{1,2})?-(?:none|xs|sm|md|lg|xl|2xl|3xl|4xl|full))(?![\w-])/g;
@@ -651,6 +710,7 @@ export function scan(root = process.cwd(), config = loadConfig(root)) {
   };
   const literalCounts = new Map(), radius = new Map(), fonts = new Map(), icons = new Map(), found = [];
   let literals = 0, literalFiles = 0, stockLiterals = 0, tailwindClasses = 0, tailwindRedefinedClasses = 0, gradients = 0, emDashes = 0;
+  let emoji = 0, gradientText = 0, glass = 0, purple = 0;
   for (const path of sourceFiles(root, config)) {
     const kind = kindOf(path);
     if (kind === 'other') continue;
@@ -659,6 +719,7 @@ export function scan(root = process.cwd(), config = loadConfig(root)) {
     readable(kind, src).forEach((texts, index) => {
       for (const text of texts) {
         emDashes += (text.match(/—/g) || []).length;
+        emoji += (text.match(EMOJI) || []).length;
         for (const phrase of phrases) {
           const hit = text.match(phrase);
           if (hit) found.push({ file: rel, line: index + 1, phrase: hit[0].toLowerCase(), text: text.trim().slice(0, 120) });
@@ -688,6 +749,9 @@ export function scan(root = process.cwd(), config = loadConfig(root)) {
       }
     }
     gradients += (src.match(GRADIENT) || []).length;
+    gradientText += countApart(src, GRADIENT_TEXT);
+    glass += countApart(src, GLASS);
+    purple += purpleGradients(src);
     for (const m of src.matchAll(RADIUS)) {
       const value = m[1] ?? m[2] ?? m[3];
       radius.set(value, (radius.get(value) || 0) + 1);
@@ -711,8 +775,12 @@ export function scan(root = process.cwd(), config = loadConfig(root)) {
     },
     fonts: [...fonts.values()].sort((a, b) => a.family.localeCompare(b.family)),
     emDashes,
+    emoji,
     phrases: found,
-    shape: { radiusTop: radii.slice(0, 5).map(([value, count]) => ({ value, share: Math.round((count / radiusTotal) * 100) })), gradients },
+    shape: {
+      radiusTop: radii.slice(0, 5).map(([value, count]) => ({ value, share: Math.round((count / radiusTotal) * 100) })),
+      gradients, purpleGradients: purple, gradientText, glass,
+    },
     icons: [...icons.entries()].sort(byCount).map(([set, files]) => ({ set, files })),
   };
 }
@@ -728,8 +796,9 @@ export function regressions(now, baseline, config = DEFAULTS) {
       out.push(`theme colour ${name} ${token.hex} is ΔE ${token.distance} from ${token.nearest}; a new theme colour needs ${strict ? token.needs : Math.min(config.thresholds.stock, token.needs)}+`);
     }
   }
-  const rose = (what, before = 0, after = 0, hint = '') => {
-    if (after > before) out.push(`${what} went up: ${before} → ${after}${hint}`);
+  // A baseline written before a measure existed doesn't hold it: that measure starts at the next baseline.
+  const rose = (what, before, after = 0, hint = '') => {
+    if (before !== undefined && after > before) out.push(`${what} went up: ${before} → ${after}${hint}`);
   };
   rose('colours typed outside the theme', baseline.colours.literals, now.colours.literals, ' (use the theme)');
   rose('typed-in stock colours', baseline.colours.stockLiterals, now.colours.stockLiterals);
@@ -744,7 +813,10 @@ export function regressions(now, baseline, config = DEFAULTS) {
   const knownFonts = new Set(baseline.fonts.filter((f) => f.overused).map((f) => fontKey(f.family)));
   for (const f of now.fonts) if (f.overused && !knownFonts.has(fontKey(f.family))) out.push(`overused font added: ${f.family}`);
   rose('gradients', baseline.shape.gradients, now.shape.gradients);
+  rose('gradient text', baseline.shape.gradientText, now.shape.gradientText);
+  rose('frosted glass (backdrop blur)', baseline.shape.glass, now.shape.glass);
   rose('em dashes in what people read', baseline.emDashes, now.emDashes, ' (a stock tell of machine-written copy)');
+  rose('emoji in what people read', baseline.emoji, now.emoji);
   return out;
 }
 
@@ -782,11 +854,13 @@ export function markdown(now, config = DEFAULTS) {
     lines.push('', `Tailwind classes using a default palette colour (like \`bg-slate-900\`): ${c.tailwindClasses}.${own}`);
   }
   lines.push('', '## Fonts', '', ...(now.fonts.length ? now.fonts.map((f) => `- ${f.family}${f.overused ? ' (on the overused list)' : ''}`) : ['None found.']));
-  lines.push('', '## Words', '', `Em dashes in what people read: ${now.emDashes}.`);
+  lines.push('', '## Words', '', `Em dashes in what people read: ${now.emDashes}. Emoji: ${now.emoji}.`);
   lines.push('', `## Stock phrases (${now.phrases.length})`, '',
     ...(now.phrases.length ? now.phrases.map((p) => `- "${p.phrase}" · ${p.file}:${p.line}: ${p.text}`) : ['None.']));
   const radii = now.shape.radiusTop.map((r) => `${r.value} (${r.share}%)`).join(', ') || 'none found';
-  lines.push('', '## Sameness', '', `Corner radius, most used: ${radii}. Gradients: ${now.shape.gradients}.`);
+  const s = now.shape;
+  lines.push('', '## Sameness', '', `Corner radius, most used: ${radii}.`, '',
+    `Gradients: ${s.gradients}, of which ${s.purpleGradients} run purple to blue or pink. Gradient text: ${s.gradientText}. Frosted glass (backdrop blur): ${s.glass}.`);
   lines.push('', '## Icons', '', now.icons.length
     ? `Imported from stock icon sets: ${now.icons.map((i) => `${i.set} in ${i.files} file${i.files === 1 ? '' : 's'}`).join(', ')}.`
     : 'No stock icon set imports found.');
@@ -876,7 +950,11 @@ function main(args) {
       process.stderr.write(`No baseline at ${baselinePath}. Run with --write-baseline first.\n`);
       return 2;
     }
-    const found = regressions(now, JSON.parse(readFileSync(baselinePath, 'utf8')), config);
+    const baseline = JSON.parse(readFileSync(baselinePath, 'utf8'));
+    const found = regressions(now, baseline, config);
+    if (baseline.emoji === undefined || baseline.shape?.glass === undefined) {
+      console.log('The baseline is from an older version: emoji, gradient text and glass start counting once it is written again.');
+    }
     if (!found.length) {
       console.log('No new findings since the baseline.');
       return 0;
