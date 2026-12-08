@@ -32,18 +32,24 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 export const DEFAULTS = {
   // What to scan, relative to the project root.
   include: ['.'],
-  // Folder names skipped wherever they are. Hidden folders are always skipped.
-  exclude: ['node_modules', 'vendor', 'dist', 'build', 'out', 'coverage', 'android', 'ios', '__tests__', '__mocks__'],
+  // Folder names skipped wherever they are: dependencies, builds, native projects,
+  // tests and tooling scripts. Hidden folders are always skipped.
+  exclude: ['node_modules', 'vendor', 'dist', 'build', 'out', 'coverage', 'storybook-static', 'android', 'ios',
+    '__tests__', '__mocks__', '__fixtures__', 'test', 'tests', 'e2e', 'cypress', 'playwright', 'fixtures', 'scripts'],
   // Markdown is left out: in most projects it's notes for developers, not what
   // people read. Add "md" and "mdx" where the copy lives in Markdown (blogs, docs sites).
   extensions: ['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'vue', 'svelte', 'astro', 'html', 'htm', 'css', 'scss', 'sass', 'less'],
   // Files or folders that define the theme. Their colours are judged one by one;
-  // a colour anywhere else counts as typed in.
+  // a colour anywhere else counts as typed in. Left empty, the theme is found:
+  // CSS custom properties, Tailwind configs and files named like a theme.
   theme: [],
   // Theme colours kept on purpose although they sit near a stock one, by token
   // name: { "palette.ink": "#111827" } or { "palette.ink": { "hex": "#111827", "why": "..." } }.
   // Kept by hex, so changing one gets it judged again.
   kept: {},
+  // What a new or changed theme colour must be for --check to pass: "own" (the
+  // own distance from every stock colour) or "not-stock" (only not a copy of one).
+  newThemeColours: 'own',
   baseline: 'originality-baseline.json',
   phrases: [], // more stock phrases, as regular expressions
   fonts: [], // more overused font families
@@ -54,6 +60,9 @@ export const DEFAULTS = {
     // Below `stock` a colour is the stock one; below `own` it is a near copy.
     stock: 3,
     own: 8,
+    // The big kits' every shade (the "copies" in stockColours.json) only count
+    // when a colour is copied: closer than this.
+    copy: 1,
     // Whites can't be owned: every colour lighter than L* 88 is within ΔE 6 of a
     // stock white (Tailwind's 50 to 200 shades cover them all). For a near-white
     // the bar is "not a stock white".
@@ -71,7 +80,9 @@ export function loadConfig(root = process.cwd(), file) {
   const path = file ? resolve(file) : join(root, 'originality.config.json');
   if (file && !existsSync(path)) throw new Error(`no config at ${path}`);
   const own = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
-  return { ...DEFAULTS, ...own, thresholds: { ...DEFAULTS.thresholds, ...own.thresholds } };
+  const config = { ...DEFAULTS, ...own, thresholds: { ...DEFAULTS.thresholds, ...own.thresholds } };
+  if (!['own', 'not-stock'].includes(config.newThemeColours)) throw new Error(`newThemeColours is "own" or "not-stock", not "${config.newThemeColours}"`);
+  return config;
 }
 
 // ---------------------------------------------------------------- colour maths
@@ -105,9 +116,38 @@ function oklabToRgb(L, a, b) {
   ].map((c) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055));
 }
 
-/** A CSS colour (hex, rgb, hsl, oklch, oklab) as { hex, alpha }, or null. Named colours and var() aren't read. */
+// The CSS named colours, "name rrggbb" pairs.
+export const NAMED_COLOURS = new Map((
+  'aliceblue f0f8ff antiquewhite faebd7 aqua 00ffff aquamarine 7fffd4 azure f0ffff beige f5f5dc bisque ffe4c4 ' +
+  'black 000000 blanchedalmond ffebcd blue 0000ff blueviolet 8a2be2 brown a52a2a burlywood deb887 cadetblue 5f9ea0 ' +
+  'chartreuse 7fff00 chocolate d2691e coral ff7f50 cornflowerblue 6495ed cornsilk fff8dc crimson dc143c cyan 00ffff ' +
+  'darkblue 00008b darkcyan 008b8b darkgoldenrod b8860b darkgray a9a9a9 darkgreen 006400 darkgrey a9a9a9 ' +
+  'darkkhaki bdb76b darkmagenta 8b008b darkolivegreen 556b2f darkorange ff8c00 darkorchid 9932cc darkred 8b0000 ' +
+  'darksalmon e9967a darkseagreen 8fbc8f darkslateblue 483d8b darkslategray 2f4f4f darkslategrey 2f4f4f ' +
+  'darkturquoise 00ced1 darkviolet 9400d3 deeppink ff1493 deepskyblue 00bfff dimgray 696969 dimgrey 696969 ' +
+  'dodgerblue 1e90ff firebrick b22222 floralwhite fffaf0 forestgreen 228b22 fuchsia ff00ff gainsboro dcdcdc ' +
+  'ghostwhite f8f8ff gold ffd700 goldenrod daa520 gray 808080 green 008000 greenyellow adff2f grey 808080 ' +
+  'honeydew f0fff0 hotpink ff69b4 indianred cd5c5c indigo 4b0082 ivory fffff0 khaki f0e68c lavender e6e6fa ' +
+  'lavenderblush fff0f5 lawngreen 7cfc00 lemonchiffon fffacd lightblue add8e6 lightcoral f08080 lightcyan e0ffff ' +
+  'lightgoldenrodyellow fafad2 lightgray d3d3d3 lightgreen 90ee90 lightgrey d3d3d3 lightpink ffb6c1 ' +
+  'lightsalmon ffa07a lightseagreen 20b2aa lightskyblue 87cefa lightslategray 778899 lightslategrey 778899 ' +
+  'lightsteelblue b0c4de lightyellow ffffe0 lime 00ff00 limegreen 32cd32 linen faf0e6 magenta ff00ff maroon 800000 ' +
+  'mediumaquamarine 66cdaa mediumblue 0000cd mediumorchid ba55d3 mediumpurple 9370db mediumseagreen 3cb371 ' +
+  'mediumslateblue 7b68ee mediumspringgreen 00fa9a mediumturquoise 48d1cc mediumvioletred c71585 ' +
+  'midnightblue 191970 mintcream f5fffa mistyrose ffe4e1 moccasin ffe4b5 navajowhite ffdead navy 000080 ' +
+  'oldlace fdf5e6 olive 808000 olivedrab 6b8e23 orange ffa500 orangered ff4500 orchid da70d6 palegoldenrod eee8aa ' +
+  'palegreen 98fb98 paleturquoise afeeee palevioletred db7093 papayawhip ffefd5 peachpuff ffdab9 peru cd853f ' +
+  'pink ffc0cb plum dda0dd powderblue b0e0e6 purple 800080 rebeccapurple 663399 red ff0000 rosybrown bc8f8f ' +
+  'royalblue 4169e1 saddlebrown 8b4513 salmon fa8072 sandybrown f4a460 seagreen 2e8b57 seashell fff5ee ' +
+  'sienna a0522d silver c0c0c0 skyblue 87ceeb slateblue 6a5acd slategray 708090 slategrey 708090 snow fffafa ' +
+  'springgreen 00ff7f steelblue 4682b4 tan d2b48c teal 008080 thistle d8bfd8 tomato ff6347 turquoise 40e0d0 ' +
+  'violet ee82ee wheat f5deb3 white ffffff whitesmoke f5f5f5 yellow ffff00 yellowgreen 9acd32'
+).trim().split(' ').reduce((pairs, word, i, words) => (i % 2 ? pairs : [...pairs, [word, `#${words[i + 1]}`]]), []));
+
+/** A CSS colour (hex, rgb, hsl, oklch, oklab or a name) as { hex, alpha }, or null. var() isn't read. */
 export function parseColour(value) {
   const text = String(value).trim().toLowerCase();
+  if (NAMED_COLOURS.has(text)) return { hex: NAMED_COLOURS.get(text), alpha: 1 };
   const hex = text.match(/^#([0-9a-f]{3,8})$/);
   if (hex) {
     const h = hex[1];
@@ -174,17 +214,21 @@ export function deltaE2000([L1, a1, b1], [L2, a2, b2]) {
 export const deltaE = (a, b) => deltaE2000(toLab(toHex(a)), toLab(toHex(b)));
 
 const stockCache = new WeakMap();
-/** Every stock colour, with its Lab worked out once per config. */
+/**
+ * Every stock colour, with its Lab worked out once per config. `copy` marks the
+ * big kits' every shade, which only count when a colour is copied exactly.
+ */
 export function stockColours(config = DEFAULTS) {
   if (stockCache.has(config)) return stockCache.get(config);
-  const { sets } = JSON.parse(readFileSync(join(HERE, 'stockColours.json'), 'utf8'));
-  const list = Object.entries({ ...sets, ...config.stockColours })
+  const { sets, copies = {} } = JSON.parse(readFileSync(join(HERE, 'stockColours.json'), 'utf8'));
+  const read = (group, copy) => Object.entries(group)
     .filter(([set]) => !config.ignoreStockSets.includes(set))
     .flatMap(([set, colours]) => Object.entries(colours).map(([name, value]) => {
       const hex = toHex(value);
       if (!hex) throw new Error(`stock colour "${set} ${name}" is not a colour: ${value}`);
-      return { set, name, hex, lab: toLab(hex) };
+      return { set, name, hex, lab: toLab(hex), copy };
     }));
+  const list = [...read({ ...sets, ...config.stockColours }, false), ...read(copies, true)];
   stockCache.set(config, list);
   return list;
 }
@@ -202,14 +246,17 @@ export function judgeColour(value, config = DEFAULTS) {
   const hex = toHex(value);
   if (!hex) return null;
   const lab = toLab(hex);
-  let best = null;
+  let main = null, copied = null;
   for (const stock of stockColours(config)) {
     const distance = deltaE2000(lab, stock.lab);
-    if (!best || distance < best.distance) best = { ...stock, distance };
+    if (stock.copy) {
+      if (!copied || distance < copied.distance) copied = { ...stock, distance };
+    } else if (!main || distance < main.distance) main = { ...stock, distance };
   }
   const t = config.thresholds;
   const needs = ownDistance(lab, t);
-  const verdict = best.distance >= needs ? 'own' : best.distance < Math.min(t.stock, needs) ? 'stock' : 'near';
+  let best = main, verdict = main.distance >= needs ? 'own' : main.distance < Math.min(t.stock, needs) ? 'stock' : 'near';
+  if (verdict !== 'stock' && copied?.distance < t.copy) [best, verdict] = [copied, 'stock'];
   // Rounded down, so a near copy never shows the distance it would need.
   return { value: String(value), hex, nearest: `${best.set} ${best.name} ${best.hex}`, distance: Math.floor(best.distance * 10) / 10, needs, verdict };
 }
@@ -244,7 +291,7 @@ function collect(root, entries, config, accept) {
     if (stat.isDirectory()) {
       if (!top && (name.startsWith('.') || skip.has(name))) return;
       for (const child of readdirSync(path)) visit(join(path, child), false);
-    } else if (top || accept(name)) out.add(path);
+    } else if (top || accept(name, path)) out.add(path);
   };
   for (const entry of entries) visit(resolve(root, entry), true);
   return [...out].sort();
@@ -255,21 +302,67 @@ function sourceFiles(root, config) {
   return collect(root, config.include, config, (name) => extensions.has(extname(name).slice(1).toLowerCase()) && !NOT_SOURCE.test(name));
 }
 
+// Found when no theme is set: a Tailwind config, a script or JSON file named like a
+// theme, or the index of a folder named like one (src/theme/index.ts).
+const THEME_NAME = /^(?:tailwind\.config\.(?:[cm]?js|ts)|(?:app|base|default)?[-_.]?(?:theme|colou?rs|palette)\.(?:[cm]?js|tsx?|json)|(?:design[-_]?)?tokens\.json|design[-_]?tokens\.(?:[cm]?js|ts))$/i;
+
+/** The files that are all theme, and whether custom properties in every style file count as theme too. */
 function themeFiles(root, config) {
-  for (const entry of config.theme) if (!existsSync(resolve(root, entry))) throw new Error(`theme entry not found: ${entry}`);
-  return collect(root, config.theme, config, (name) => kindOf(name) !== 'other' || name.endsWith('.json'));
+  if (config.theme.length) {
+    for (const entry of config.theme) if (!existsSync(resolve(root, entry))) throw new Error(`theme entry not found: ${entry}`);
+    return { auto: false, files: collect(root, config.theme, config, (name) => kindOf(name) !== 'other' || name.endsWith('.json')) };
+  }
+  const named = (path) => {
+    const name = basename(path);
+    if (NOT_SOURCE.test(name)) return false;
+    return THEME_NAME.test(name) || (/^index\.(?:[cm]?js|ts)$/.test(name) && THEME_FOLDER.test(basename(dirname(path))));
+  };
+  return { auto: true, files: collect(root, config.include, config, (name, path) => named(path)).filter(named) };
 }
+
+const THEME_FOLDER = /^(?:themes?|colou?rs|palettes?|tokens|design[-_]?tokens)$/i;
+const CUSTOM_PROPERTY = /(?<![\w-])--[\w-]+\s*:[^;{}]*;?/g;
+const isCustomProperty = (name) => /(?:^| )--[\w-]+(?: \[\d+\])?$/.test(name);
 
 // A colour written in code. Hex needs a valid length and no word or & before it,
 // so "&#123;" and "#12345" aren't colours.
 const COLOUR_SRC = String.raw`#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})\b|\b(?:rgba?|hsla?|oklch|oklab)\([^()'"\x60]*\)`;
 const COLOUR_RE = new RegExp(String.raw`(?<![\w&])(?:${COLOUR_SRC})`, 'g');
+const NAMED_SRC = [...NAMED_COLOURS.keys()].join('|');
+// A name is only a colour where a colour goes: a colour property in CSS (also in
+// inline styles and CSS-in-JS), a colour key in a style object, a colour attribute.
+const CSS_COLOUR_PROPERTY = String.raw`(?:background-)?color|background|border(?:-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?)?(?:-color)?|outline(?:-color)?|fill|stroke|(?:text-decoration|caret|accent|column-rule|stop|flood|lighting)-color|(?:box|text)-shadow`;
+const NAMED_IN_CSS = new RegExp(String.raw`(?:^|[{;\s"'\x60])(?:${CSS_COLOUR_PROPERTY})\s*:\s*(?!['"\x60])([^;{}'"\x60\n]*)`, 'gim');
+const NAMED_WORD = new RegExp(String.raw`(?<![-\w$.#])(?:${NAMED_SRC})(?![-\w.(])`, 'gi');
+const NAMED_IN_SCRIPT = new RegExp(String.raw`\b(?:[a-z]*[cC]olor|background|fill|stroke)\s*[:=]\s*\{?\s*['"\x60](${NAMED_SRC})['"\x60]`, 'g');
+const NAMED_PROPERTY = new RegExp(String.raw`(?<![\w-])--[\w-]+\s*:\s*(${NAMED_SRC})\s*(?=[;}\n]|$)`, 'gi');
+// shadcn and Tailwind 3 themes keep HSL without the function: --primary: 222.2 47.4% 11.2%;
+const BARE_HSL = String.raw`-?[\d.]+(?:deg)?\s+[\d.]+%\s+[\d.]+%(?:\s*\/\s*[\d.]+%?)?`;
+const BARE_HSL_PROPERTY = new RegExp(String.raw`(?<![\w-])--[\w-]+\s*:\s*(${BARE_HSL})\s*(?=[;}\n]|$)`, 'g');
+
+/** Every colour typed into a file: functions and hex anywhere, names where a colour goes, bare HSL custom properties. */
+function coloursIn(src) {
+  const out = src.match(COLOUR_RE) || [];
+  for (const [, value] of src.matchAll(NAMED_IN_CSS)) out.push(...(value.replace(/\b(?:var|url)\([^)]*\)/g, '').match(NAMED_WORD) || []));
+  for (const [, name] of src.matchAll(NAMED_IN_SCRIPT)) out.push(name);
+  for (const [, name] of src.matchAll(NAMED_PROPERTY)) out.push(name);
+  for (const [, value] of src.matchAll(BARE_HSL_PROPERTY)) out.push(`hsl(${value})`);
+  return out;
+}
 
 /** Theme colours in a script: `name: '#hex'` inside nested objects and lists, named by their path. */
 function scriptTokens(src) {
-  const quoted = `'(?:${COLOUR_SRC})'|"(?:${COLOUR_SRC})"|\`(?:${COLOUR_SRC})\``;
+  const colour = `${COLOUR_SRC}|${NAMED_SRC}|${BARE_HSL}`;
+  const bare = new RegExp(`^${BARE_HSL}$`);
+  const value = (quoted) => (bare.test(quoted.slice(1, -1)) ? `hsl(${quoted.slice(1, -1)})` : quoted.slice(1, -1));
+  const quoted = `'(?:${colour})'|"(?:${colour})"|\`(?:${colour})\``;
   const re = new RegExp(String.raw`(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|([\w$]+|'[^'\n]*'|"[^"\n]*")\s*[:=]\s*([{[]|${quoted})|(${quoted})|([{[])|([}\]])`, 'g');
   const out = [], stack = [], unnamed = new Map();
+  let line = 1, counted = 0;
+  const lineAt = (index) => {
+    for (; counted < index; counted += 1) if (src[counted] === '\n') line += 1;
+    return line;
+  };
   for (const m of src.matchAll(re)) {
     if (m[1]) continue;
     if (m[6]) stack.pop();
@@ -278,11 +371,11 @@ function scriptTokens(src) {
       // A colour in a list: named by where it sits and its place, palette.chart[2].
       const at = stack.filter(Boolean).join('.') || 'colour';
       unnamed.set(at, (unnamed.get(at) || 0) + 1);
-      out.push({ name: `${at}[${unnamed.get(at)}]`, value: m[4].slice(1, -1) });
+      out.push({ name: `${at}[${unnamed.get(at)}]`, value: value(m[4]), line: lineAt(m.index) });
     } else {
       const key = m[2].replace(/^['"]|['"]$/g, '');
       if (m[3] === '{' || m[3] === '[') stack.push(key);
-      else out.push({ name: [...stack.filter(Boolean), key].join('.'), value: m[3].slice(1, -1) });
+      else out.push({ name: [...stack.filter(Boolean), key].join('.'), value: value(m[3]), line: lineAt(m.index) });
     }
   }
   return out;
@@ -291,15 +384,17 @@ function scriptTokens(src) {
 /** Theme colours in CSS, SCSS or Less: each declaration named by its selectors, `:root --brand`. */
 function styleTokens(src) {
   const out = [], stack = [];
-  let buffer = '';
+  let buffer = '', line = 1, at = 1;
   const declare = () => {
     const m = buffer.match(/^\s*([$@]?[\w-]+)\s*:\s*([\s\S]+?)\s*$/);
     buffer = '';
     if (!m) return;
-    const colours = m[2].match(COLOUR_RE) || [];
-    colours.forEach((value, i) => out.push({ name: [...stack, m[1]].join(' ') + (colours.length > 1 ? ` [${i + 1}]` : ''), value }));
+    const colours = coloursIn(`${m[1]}: ${m[2]};`);
+    colours.forEach((value, i) => out.push({ name: [...stack, m[1]].join(' ') + (colours.length > 1 ? ` [${i + 1}]` : ''), value, line: at }));
   };
-  for (const ch of src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')) {
+  // Comments go, their line breaks stay, so lines still count right.
+  for (const ch of src.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, '')).replace(/^\s*\/\/.*$/gm, '')) {
+    if (ch === '\n') line += 1;
     if (ch === '{') {
       stack.push(buffer.trim().replace(/\s+/g, ' '));
       buffer = '';
@@ -307,7 +402,10 @@ function styleTokens(src) {
       declare();
       stack.pop();
     } else if (ch === ';') declare();
-    else buffer += ch;
+    else {
+      if (!buffer.trim() && /\S/.test(ch)) at = line;
+      buffer += ch;
+    }
   }
   return out;
 }
@@ -319,15 +417,34 @@ function jsonTokens(node, path = [], out = []) {
   return out;
 }
 
-function themeTokens(root, config) {
+/** The colours a theme file defines, named by where they sit: { name, value }[]. */
+export function readTokens(path) {
+  const src = readFileSync(path, 'utf8');
+  if (path.endsWith('.json')) {
+    // JSON keeps no positions: the line of the value's first appearance.
+    const lineOf = (value) => src.slice(0, Math.max(0, src.indexOf(JSON.stringify(value)))).split('\n').length;
+    return jsonTokens(JSON.parse(src)).map((token) => ({ ...token, line: lineOf(token.value) }));
+  }
+  return kindOf(path) === 'style' ? styleTokens(src) : scriptTokens(src);
+}
+
+function themeTokens(root, config, theme) {
   const tokens = {};
-  for (const path of themeFiles(root, config)) {
-    const src = readFileSync(path, 'utf8');
-    const kind = kindOf(path);
-    const found = path.endsWith('.json') ? jsonTokens(JSON.parse(src)) : kind === 'style' ? styleTokens(src) : scriptTokens(src);
-    for (const { name, value } of found) {
+  // Found automatically: the theme files, then the custom properties of every style file.
+  const styles = theme.auto ? sourceFiles(root, config).filter((path) => kindOf(path) === 'style' && !theme.files.includes(path)) : [];
+  for (const path of [...theme.files, ...styles]) {
+    let found;
+    try {
+      found = readTokens(path);
+    } catch (error) {
+      if (theme.auto) continue; // a JSON file named like a theme that isn't one
+      throw error;
+    }
+    if (!theme.files.includes(path)) found = found.filter(({ name }) => isCustomProperty(name));
+    const file = relative(root, path).split(sep).join('/');
+    for (const { name, value, line } of found) {
       const judged = judgeColour(value, config);
-      if (judged) tokens[tokens[name] ? `${name} (${relative(root, path).split(sep).join('/')})` : name] = judged;
+      if (judged) tokens[tokens[name] ? `${name} (${file})` : name] = { ...judged, file, line };
     }
   }
   return tokens;
@@ -345,7 +462,21 @@ export const STOCK_PHRASES = [
   /\bunparalleled\b/i, /\brobust\b/i, /\btapestry\b/i, /\ba testament to\b/i, /\bever[- ]evolving\b/i, /\bnavigat(?:e|ing) the complexities\b/i,
   /\bmeticulous(?:ly)?\b/i, /\bit's worth noting\b/i, /\bplays? a (?:crucial|pivotal|vital) role\b/i, /\bat your fingertips\b/i,
   /\breimagin(?:e|ed|ing)\b/i, /\bbeautifully (?:designed|crafted|simple)\b/i, /\bblazing(?:ly)? fast\b/i, /\bfrictionless\b/i,
+  // The shapes machine-written copy falls into, not only its words.
+  /\bit['’]?s not just (?:a|an|about)\b/i, /(?<!\bit['’]?s )\bnot just (?:a|an|another) [\w-]+(?: [\w-]+)?\s*[,;:—–-]+\s*(?:it['’]?s|it is|but)\b/i,
+  /\bmore than just (?:a|an)\b/i, /\bit['’]?s not about [^.,;]+[,;—–]\s*it['’]?s about\b/i, /\bwhere \w+ meets \w+\b/i,
+  /\bready to [^.?!]{3,40}\?/i, /\bjoin (?:thousands|millions|hundreds) of\b/i,
+  /\bjoin (?:over |more than )?\d[\d,.]*\s*[km]?\+? (?:\w+ )?(?:users|people|teams|customers|creators|members|athletes)\b/i,
+  /\b(?:trusted|loved) by (?:thousands|millions|teams|leading|over|\d)/i, /\bthe future of\b/i, /\bstreamlin(?:e|es|ed|ing)\b/i,
+  /\bredefin(?:e|es|ed|ing) (?:the way|how|what)\b/i, /\bhassle[- ]free\b/i, /\bskyrocket/i, /\bturbocharge/i, /\bstay ahead of the (?:curve|competition|game)\b/i,
+  /\bin the realm of\b/i, /\b(?:ever-changing|rapidly evolving|digital|modern|competitive) landscape\b/i, /\bholistic\b/i,
+  /\btransformative\b/i, /\beverything you need,? (?:in one place|to succeed|and more)\b/i, /\bnext-gen(?:eration)?\b/i,
+  /\bworld[- ]class\b/i, /\b(?:to|reach) new heights\b/i, /\bstunning\b/i, /\bsleek\b/i, /\bresonates? with\b/i,
+  /\bvibrant community\b/i, /\bcrafted with (?:care|love|passion)\b/i, /\bsecret sauce\b/i,
 ];
+
+// Emoji as emoji (not ©, ™ or ✓, which are text unless asked otherwise).
+const EMOJI = /\p{Emoji_Presentation}|\p{Extended_Pictographic}️/gu;
 
 const hasWords = (text) => /[a-z] [a-z]/i.test(text);
 
@@ -438,6 +569,51 @@ export const STOCK_ICON_SETS = {
 };
 
 const GRADIENT = /<(?:[Ll]inear|[Rr]adial)Gradient\b|\b(?:linear|radial|conic)-gradient\(|\bbg-(?:gradient-to|linear-to|linear|radial|conic)(?:-[a-z0-9]+)*\b/g;
+// Headline text filled with a gradient, and frosted glass: two of the first things a template reaches for.
+const GRADIENT_TEXT = /\bbg-clip-text\b|(?:-webkit-)?background-clip\s*:\s*text\b|(?:Webkit|webkit)?[Bb]ackgroundClip\s*:\s*['"]text['"]/g;
+const GLASS = /\bbackdrop-blur(?:-[a-z0-9]+)?\b|(?:-webkit-)?backdrop-filter\s*:[^;}]*blur\(|(?:Webkit|webkit)?[Bb]ackdropFilter\s*:\s*['"`][^'"`]*blur\(|<BlurView\b/g;
+
+/** Matches of `re`, with matches less than `gap` characters apart counted once (a prefixed and plain pair). */
+function countApart(src, re, gap = 200) {
+  let count = 0, last = -Infinity;
+  for (const m of src.matchAll(re)) {
+    if (m.index - last > gap) count += 1;
+    last = m.index;
+  }
+  return count;
+}
+
+// The purple-to-blue (or to pink) gradient: by Lab hue, violet to fuchsia is 295° to 330°,
+// and its partners run from cyan (about 220°) round to pink and rose (about 25°).
+const PURPLE_HUES = ['purple', 'violet', 'indigo', 'fuchsia'];
+const PARTNER_HUES = [...PURPLE_HUES, 'blue', 'sky', 'cyan', 'pink', 'rose'];
+const labHue = (hex) => {
+  const [, a, b] = toLab(hex);
+  return { hue: ((Math.atan2(b, a) * 180) / Math.PI + 360) % 360, chroma: Math.hypot(a, b) };
+};
+function purpleGradient(colours) {
+  const stops = colours.map(toHex).filter(Boolean).map(labHue).filter((s) => s.chroma > 30);
+  if (stops.length < 2 || !stops.some((s) => s.hue >= 295 && s.hue <= 330)) return false;
+  if (!stops.every((s) => s.hue >= 215 || s.hue <= 25)) return false;
+  const hues = stops.map((s) => (s.hue <= 25 ? s.hue + 360 : s.hue));
+  return Math.max(...hues) - Math.min(...hues) >= 15;
+}
+
+/** Gradients that run purple to blue or pink: Tailwind from/via/to classes on a line, CSS gradients, LinearGradient colours. */
+function purpleGradients(src) {
+  let count = 0;
+  for (const line of src.split('\n')) {
+    const hues = [...line.matchAll(/\b(?:from|via|to)-([a-z]+)-(?:50|[1-9]00|950)\b/g)].map((m) => m[1]);
+    if (new Set(hues).size >= 2 && hues.every((h) => PARTNER_HUES.includes(h)) && hues.some((h) => PURPLE_HUES.includes(h))) count += 1;
+  }
+  for (const m of src.matchAll(/\b(?:linear|radial|conic)-gradient\(/g)) {
+    if (purpleGradient(braced(src, m.index + m[0].length - 1).match(COLOUR_RE) || [])) count += 1;
+  }
+  for (const [, list] of src.matchAll(/<(?:[Ll]inear|[Rr]adial)Gradient\b[^>]*?colors=\{\s*\[([^\]]*)\]/g)) {
+    if (purpleGradient(list.match(COLOUR_RE) || [])) count += 1;
+  }
+  return count;
+}
 // Corner radii as written: style objects, CSS, and sized Tailwind classes (a bare
 // "rounded" is too often an ordinary word to count).
 const RADIUS = /borderRadius:\s*(\d+(?:\.\d+)?)|border-radius:\s*([\d.]+(?:px|rem|em|%)?)|\b(rounded(?:-[trblse]{1,2})?-(?:none|xs|sm|md|lg|xl|2xl|3xl|4xl|full))(?![\w-])/g;
@@ -447,24 +623,120 @@ function tailwindClassPattern(config) {
   const hues = [...new Set(stockColours(config).filter((s) => s.set.startsWith('Tailwind')).map((s) => s.name.match(/^([a-z]+)-\d+$/)?.[1]).filter(Boolean))];
   if (!hues.length) return null;
   const utilities = 'bg|text|border(?:-[trblxyse])?|from|via|to|ring|ring-offset|fill|stroke|outline|decoration|divide|placeholder|accent|caret|shadow|inset-shadow|inset-ring';
-  return new RegExp(String.raw`\b(?:${utilities})-(?:${hues.join('|')})-(?:50|[1-9]00|950)\b`, 'g');
+  return new RegExp(String.raw`\b(?:${utilities})-(${hues.join('|')})-(50|[1-9]00|950)\b`, 'g');
+}
+
+/** The text between the brace at `open` and its partner. */
+function braced(src, open) {
+  let depth = 0, quote = null;
+  for (let i = open; i < src.length; i += 1) {
+    const ch = src[i];
+    if (quote) {
+      if (ch === '\\') i += 1;
+      else if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'" || ch === '`') quote = ch;
+    else if (ch === '{' || ch === '[' || ch === '(') depth += 1;
+    else if (ch === '}' || ch === ']' || ch === ')') {
+      depth -= 1;
+      if (depth === 0) return src.slice(open + 1, i);
+    }
+  }
+  return src.slice(open + 1);
+}
+
+/** The top-level `key: value` entries of an object's text, values as text. */
+function entries(body) {
+  const out = new Map();
+  let depth = 0, quote = null, start = 0;
+  const parts = [];
+  for (let i = 0; i <= body.length; i += 1) {
+    const ch = body[i];
+    if (quote) {
+      if (ch === '\\') i += 1;
+      else if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'" || ch === '`') quote = ch;
+    else if ('{[('.includes(ch ?? '_')) depth += 1;
+    else if ('}])'.includes(ch ?? '_')) depth -= 1;
+    else if ((ch === ',' && depth === 0) || i === body.length) {
+      parts.push(body.slice(start, i));
+      start = i + 1;
+    }
+  }
+  for (const part of parts) {
+    const m = part.match(/^\s*(?:\.\.\.([\w$.]+)|(['"]?)([\w$-]+)\2\s*:\s*([\s\S]*?))\s*$/);
+    if (m) out.set(m[1] ? `...${m[1]}` : m[3], m[1] ? '' : m[4]);
+  }
+  return out;
+}
+
+const valueOf = (map, key) => {
+  const value = map.get(key)?.trim();
+  return value?.startsWith('{') ? entries(braced(value, 0)) : null;
+};
+
+/**
+ * Tailwind palette colours the project redefines, so classes using them aren't
+ * stock: @theme blocks (Tailwind 4) and theme.colors / theme.extend.colors in a
+ * Tailwind config (Tailwind 3). { all, hues: Set, shades: Set("blue-500") }.
+ */
+function tailwindRedefined(root, config) {
+  const out = { all: false, kept: new Set(), hues: new Set(), shades: new Set() };
+  const files = collect(root, config.include, config, (name) => /^tailwind\.config\.(?:[cm]?js|ts)$/.test(name) || kindOf(name) === 'style');
+  for (const path of files) {
+    const src = readFileSync(path, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+    if (kindOf(path) === 'style') {
+      for (const block of src.matchAll(/@theme\b[^{]*\{([^}]*)\}/g)) {
+        if (/--color-\*\s*:\s*initial/.test(block[1])) out.all = true;
+        for (const [, hue] of block[1].matchAll(/--color-([a-z]+)-\*\s*:\s*initial/g)) out.hues.add(hue);
+        for (const [, shade] of block[1].matchAll(/--color-([a-z]+-(?:50|[1-9]00|950))\s*:/g)) out.shades.add(shade);
+      }
+      continue;
+    }
+    const at = src.search(/\btheme\s*:\s*\{/);
+    if (at < 0) continue;
+    const theme = entries(braced(src, src.indexOf('{', at)));
+    const replaced = valueOf(theme, 'colors');
+    if (replaced) {
+      // theme.colors replaces the palette, except what it spreads or points back to.
+      if (![...replaced.keys()].some((key) => /^\.\.\.(?:colors|defaultTheme\.colors|tailwindColors)$/.test(key))) {
+        out.all = true;
+        for (const [key, value] of replaced) if (/^colors\.\w+$/.test(value.trim())) out.kept.add(key);
+      }
+    }
+    const extended = valueOf(valueOf(theme, 'extend') ?? new Map(), 'colors');
+    for (const [hue, value] of extended ?? []) {
+      if (!value.trim().startsWith('{')) continue; // a single colour is bg-blue, not a shade
+      for (const shade of entries(braced(value.trim(), 0)).keys()) out.shades.add(`${hue}-${shade}`);
+    }
+  }
+  return out;
 }
 
 const byCount = (a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0]));
 
 export function scan(root = process.cwd(), config = loadConfig(root)) {
   root = resolve(root);
-  const themes = new Set(themeFiles(root, config));
+  const theme = themeFiles(root, config);
+  const themes = new Set(theme.files);
   const phrases = [...STOCK_PHRASES, ...config.phrases.map((p) => new RegExp(p, 'i'))];
   const overused = new Set([...OVERUSED_FONTS, ...config.fonts].map(fontKey));
   const tailwind = config.tailwindClasses ? tailwindClassPattern(config) : null;
+  const redefined = tailwind ? tailwindRedefined(root, config) : null;
+  const isRedefined = (hue, shade) => (redefined.all && !redefined.kept.has(hue)) || redefined.hues.has(hue) || redefined.shades.has(`${hue}-${shade}`);
   const stockHex = new Map();
   const isStock = (hex) => {
     if (!stockHex.has(hex)) stockHex.set(hex, judgeColour(hex, config).verdict === 'stock');
     return stockHex.get(hex);
   };
   const literalCounts = new Map(), radius = new Map(), fonts = new Map(), icons = new Map(), found = [];
-  let literals = 0, literalFiles = 0, stockLiterals = 0, tailwindClasses = 0, gradients = 0, emDashes = 0;
+  let literals = 0, literalFiles = 0, stockLiterals = 0, tailwindClasses = 0, tailwindRedefinedClasses = 0, gradients = 0, emDashes = 0;
+  let emoji = 0, gradientText = 0, glass = 0, purple = 0;
+  // Each count per file, so --check can say where a count went up.
+  const byFile = {};
+  const tally = (file, key, n) => {
+    if (n) (byFile[file] ??= {})[key] = (byFile[file][key] ?? 0) + n;
+    return n;
+  };
   for (const path of sourceFiles(root, config)) {
     const kind = kindOf(path);
     if (kind === 'other') continue;
@@ -472,7 +744,8 @@ export function scan(root = process.cwd(), config = loadConfig(root)) {
     const src = readFileSync(path, 'utf8');
     readable(kind, src).forEach((texts, index) => {
       for (const text of texts) {
-        emDashes += (text.match(/—/g) || []).length;
+        emDashes += tally(rel, 'emDashes', (text.match(/—/g) || []).length);
+        emoji += tally(rel, 'emoji', (text.match(EMOJI) || []).length);
         for (const phrase of phrases) {
           const hit = text.match(phrase);
           if (hit) found.push({ file: rel, line: index + 1, phrase: hit[0].toLowerCase(), text: text.trim().slice(0, 120) });
@@ -482,72 +755,107 @@ export function scan(root = process.cwd(), config = loadConfig(root)) {
     if (kind === 'prose') continue; // the rest is about the interface, not docs about it
     // The theme files are the theme itself, not colours typed in.
     if (!themes.has(path)) {
-      const colours = src.match(COLOUR_RE) || [];
+      // Found automatically, custom properties are the theme: what's left is typed in.
+      const colours = coloursIn(theme.auto && kind === 'style' ? src.replace(CUSTOM_PROPERTY, '') : src);
       if (colours.length) literalFiles += 1;
-      literals += colours.length;
+      literals += tally(rel, 'literals', colours.length);
       for (const value of colours) {
         const key = value.toLowerCase().replace(/\s+/g, ' ');
         literalCounts.set(key, (literalCounts.get(key) || 0) + 1);
         // Translucent colours (shadows, scrims) and pure black and white are
         // everyone's: counted, not judged.
         const colour = parseColour(value);
-        if (colour && colour.alpha === 1 && !/^#(?:000000|ffffff)$/.test(colour.hex) && isStock(colour.hex)) stockLiterals += 1;
+        if (colour && colour.alpha === 1 && !/^#(?:000000|ffffff)$/.test(colour.hex) && isStock(colour.hex)) stockLiterals += tally(rel, 'stockLiterals', 1);
       }
     }
-    if (tailwind) tailwindClasses += (src.match(tailwind) || []).length;
-    gradients += (src.match(GRADIENT) || []).length;
+    if (tailwind) {
+      for (const [, hue, shade] of src.matchAll(tailwind)) {
+        if (isRedefined(hue, shade)) tailwindRedefinedClasses += 1;
+        else tailwindClasses += tally(rel, 'tailwindClasses', 1);
+      }
+    }
+    gradients += tally(rel, 'gradients', (src.match(GRADIENT) || []).length);
+    gradientText += tally(rel, 'gradientText', countApart(src, GRADIENT_TEXT));
+    glass += tally(rel, 'glass', countApart(src, GLASS));
+    purple += purpleGradients(src);
     for (const m of src.matchAll(RADIUS)) {
       const value = m[1] ?? m[2] ?? m[3];
       radius.set(value, (radius.get(value) || 0) + 1);
     }
     for (const family of new Set(fontsIn(src))) {
-      const entry = fonts.get(fontKey(family)) ?? { family, overused: overused.has(fontKey(family)), files: 0 };
+      const entry = fonts.get(fontKey(family)) ?? { family, overused: overused.has(fontKey(family)), files: 0, file: rel };
       entry.files += 1;
       fonts.set(fontKey(family), entry);
     }
     for (const [set, pattern] of Object.entries(STOCK_ICON_SETS)) if (pattern.test(src)) icons.set(set, (icons.get(set) || 0) + 1);
   }
+  const tokens = themeTokens(root, config, theme);
   const radii = [...radius.entries()].sort(byCount);
   const radiusTotal = radii.reduce((sum, [, n]) => sum + n, 0);
   return {
-    tokens: themeTokens(root, config),
+    theme: { auto: theme.auto, files: theme.auto ? [...new Set(Object.values(tokens).map((t) => t.file))] : theme.files.map((path) => relative(root, path).split(sep).join('/')) },
+    tokens,
     colours: {
-      literals, files: literalFiles, distinct: literalCounts.size, stockLiterals, tailwindClasses,
+      literals, files: literalFiles, distinct: literalCounts.size, stockLiterals, tailwindClasses, tailwindRedefined: tailwindRedefinedClasses,
       top: [...literalCounts.entries()].sort(byCount).slice(0, 10).map(([value, count]) => ({ value, count })),
     },
     fonts: [...fonts.values()].sort((a, b) => a.family.localeCompare(b.family)),
     emDashes,
+    emoji,
     phrases: found,
-    shape: { radiusTop: radii.slice(0, 5).map(([value, count]) => ({ value, share: Math.round((count / radiusTotal) * 100) })), gradients },
+    shape: {
+      radiusTop: radii.slice(0, 5).map(([value, count]) => ({ value, share: Math.round((count / radiusTotal) * 100) })),
+      gradients, purpleGradients: purple, gradientText, glass,
+    },
     icons: [...icons.entries()].sort(byCount).map(([set, files]) => ({ set, files })),
+    byFile,
   };
 }
 
-/** What a change made worse than the saved baseline. Each entry fails --check. */
+/**
+ * What a change made worse than the saved baseline: { message, at: [{ file, line }] }[].
+ * Each entry fails --check; `at` is where, when it can be told.
+ */
 export function regressions(now, baseline, config = DEFAULTS) {
   const out = [];
   for (const [name, token] of Object.entries(now.tokens)) {
     if (baseline.tokens?.[name]?.hex === token.hex) continue; // unchanged: listed in the report, not a new failure
     if (keptHex(config, name) === token.hex) continue; // kept on purpose, listed in the report
-    if (token.verdict !== 'own') out.push(`theme colour ${name} ${token.hex} is ΔE ${token.distance} from ${token.nearest}; a new theme colour needs ${token.needs}+`);
+    const strict = config.newThemeColours === 'own';
+    if (strict ? token.verdict !== 'own' : token.verdict === 'stock') {
+      const needs = strict ? token.needs : Math.min(config.thresholds.stock, token.needs);
+      out.push({ message: `theme colour ${name} ${token.hex} is ΔE ${token.distance} from ${token.nearest}; a new theme colour needs ${needs}+`, at: token.file ? [{ file: token.file, line: token.line }] : [] });
+    }
   }
-  const rose = (what, before = 0, after = 0, hint = '') => {
-    if (after > before) out.push(`${what} went up: ${before} → ${after}${hint}`);
+  // A baseline written before a measure existed doesn't hold it: that measure starts at the next baseline.
+  const rose = (key, what, before, after = 0, hint = '') => {
+    if (before === undefined || after <= before) return;
+    // The files where it went up, when the baseline has counts per file.
+    const files = baseline.byFile
+      ? Object.keys(now.byFile ?? {}).filter((file) => (now.byFile[file][key] ?? 0) > (baseline.byFile[file]?.[key] ?? 0))
+      : [];
+    const where = files.length ? ` in ${files.slice(0, 5).join(', ')}${files.length > 5 ? ` and ${files.length - 5} more` : ''}` : '';
+    out.push({ message: `${what} went up: ${before} → ${after}${where}${hint}`, at: files.map((file) => ({ file })) });
   };
-  rose('colours typed outside the theme', baseline.colours.literals, now.colours.literals, ' (use the theme)');
-  rose('typed-in stock colours', baseline.colours.stockLiterals, now.colours.stockLiterals);
-  rose('stock Tailwind colour classes', baseline.colours.tailwindClasses, now.colours.tailwindClasses);
+  rose('literals', 'colours typed outside the theme', baseline.colours.literals, now.colours.literals, ' (use the theme)');
+  rose('stockLiterals', 'typed-in stock colours', baseline.colours.stockLiterals, now.colours.stockLiterals);
+  rose('tailwindClasses', 'stock Tailwind colour classes', baseline.colours.tailwindClasses, now.colours.tailwindClasses);
   const known = new Map();
   for (const p of baseline.phrases) known.set(`${p.file}|${p.phrase}`, (known.get(`${p.file}|${p.phrase}`) || 0) + 1);
   for (const p of now.phrases) {
     const key = `${p.file}|${p.phrase}`;
     if (known.get(key) > 0) known.set(key, known.get(key) - 1);
-    else out.push(`stock phrase "${p.phrase}" at ${p.file}:${p.line}: ${p.text}`);
+    else out.push({ message: `stock phrase "${p.phrase}" at ${p.file}:${p.line}: ${p.text}`, at: [{ file: p.file, line: p.line }] });
   }
   const knownFonts = new Set(baseline.fonts.filter((f) => f.overused).map((f) => fontKey(f.family)));
-  for (const f of now.fonts) if (f.overused && !knownFonts.has(fontKey(f.family))) out.push(`overused font added: ${f.family}`);
-  rose('gradients', baseline.shape.gradients, now.shape.gradients);
-  rose('em dashes in what people read', baseline.emDashes, now.emDashes, ' (a stock tell of machine-written copy)');
+  for (const f of now.fonts) {
+    if (f.overused && !knownFonts.has(fontKey(f.family))) out.push({ message: `overused font added: ${f.family}${f.file ? ` in ${f.file}` : ''}`, at: f.file ? [{ file: f.file }] : [] });
+  }
+  rose('gradients', 'gradients', baseline.shape.gradients, now.shape.gradients);
+  rose('gradientText', 'gradient text', baseline.shape.gradientText, now.shape.gradientText);
+  rose('glass', 'frosted glass (backdrop blur)', baseline.shape.glass, now.shape.glass);
+  rose('emDashes', 'em dashes in what people read', baseline.emDashes, now.emDashes, ' (a stock tell of machine-written copy)');
+  rose('emoji', 'emoji in what people read', baseline.emoji, now.emoji);
   return out;
 }
 
@@ -557,8 +865,19 @@ export function markdown(now, config = DEFAULTS) {
     `A colour under ΔE ${t.stock} from a stock colour is the stock one; under ΔE ${t.own} a near copy (ΔE ${t.ownWhite} for near-whites and ${t.ownBlack} for near-blacks, which can't be owned).`,
     '', '## Theme colours', ''];
   const tokens = Object.entries(now.tokens);
-  if (!tokens.length) lines.push('No theme files set. Add `"theme": ["path/to/theme"]` to originality.config.json to judge them one by one.');
+  if (now.theme?.auto) {
+    const files = now.theme.files.length ? `: ${now.theme.files.map((f) => `\`${f}\``).join(', ')}` : '';
+    lines.push(`Found automatically (custom properties in style files, Tailwind configs and files named like a theme)${files}. To choose the files, set \`"theme"\` in originality.config.json.`, '');
+  }
+  if (!tokens.length) lines.push('No theme colours found.');
   else {
+    const distinct = [...new Map(tokens.map(([, c]) => [c.hex, c])).values()];
+    const share = (list, verdict) => `${Math.round((100 * list.filter((c) => c.verdict === verdict).length) / list.length)}%`;
+    const shares = (list) => `${share(list, 'stock')} stock, ${share(list, 'near')} near copies, ${share(list, 'own')} own`;
+    // Greys, whites and blacks can hardly be anyone's own, so the shares without them say more.
+    const colourful = distinct.filter((c) => Math.hypot(...toLab(c.hex).slice(1)) > t.blackChroma);
+    const without = colourful.length && colourful.length < distinct.length ? ` Without greys, whites and blacks (${colourful.length}): ${shares(colourful)}.` : '';
+    lines.push(`${distinct.length} different colours: ${shares(distinct)}.${without}`, '');
     lines.push('| Token | Colour | Nearest stock colour | ΔE | Verdict |', '|---|---|---|---|---|');
     for (const [name, c] of tokens) {
       const kept = keptHex(config, name) === c.hex ? ' (kept on purpose)' : '';
@@ -569,13 +888,18 @@ export function markdown(now, config = DEFAULTS) {
   lines.push('', '## Colours typed outside the theme', '',
     `${c.literals} in ${c.files} files (${c.distinct} different); ${c.stockLiterals} of them are stock colours.` +
       (c.top.length ? ` Most used: ${c.top.map((v) => `\`${v.value}\` ×${v.count}`).join(', ')}.` : ''));
-  if (config.tailwindClasses) lines.push('', `Tailwind classes using a default palette colour (like \`bg-slate-900\`): ${c.tailwindClasses}.`);
+  if (config.tailwindClasses) {
+    const own = c.tailwindRedefined ? ` Not counted: ${c.tailwindRedefined} that use colours the project's Tailwind theme redefines.` : '';
+    lines.push('', `Tailwind classes using a default palette colour (like \`bg-slate-900\`): ${c.tailwindClasses}.${own}`);
+  }
   lines.push('', '## Fonts', '', ...(now.fonts.length ? now.fonts.map((f) => `- ${f.family}${f.overused ? ' (on the overused list)' : ''}`) : ['None found.']));
-  lines.push('', '## Words', '', `Em dashes in what people read: ${now.emDashes}.`);
+  lines.push('', '## Words', '', `Em dashes in what people read: ${now.emDashes}. Emoji: ${now.emoji}.`);
   lines.push('', `## Stock phrases (${now.phrases.length})`, '',
     ...(now.phrases.length ? now.phrases.map((p) => `- "${p.phrase}" · ${p.file}:${p.line}: ${p.text}`) : ['None.']));
   const radii = now.shape.radiusTop.map((r) => `${r.value} (${r.share}%)`).join(', ') || 'none found';
-  lines.push('', '## Sameness', '', `Corner radius, most used: ${radii}. Gradients: ${now.shape.gradients}.`);
+  const s = now.shape;
+  lines.push('', '## Sameness', '', `Corner radius, most used: ${radii}.`, '',
+    `Gradients: ${s.gradients}, of which ${s.purpleGradients} run purple to blue or pink. Gradient text: ${s.gradientText}. Frosted glass (backdrop blur): ${s.glass}.`);
   lines.push('', '## Icons', '', now.icons.length
     ? `Imported from stock icon sets: ${now.icons.map((i) => `${i.set} in ${i.files} file${i.files === 1 ? '' : 's'}`).join(', ')}.`
     : 'No stock icon set imports found.');
@@ -594,7 +918,21 @@ const HELP = `Does it look like everything else?
 
   --root <dir>      the project to scan (default: this folder)
   --config <file>   settings (default: <root>/originality.config.json)
+  --github          with --check, mark each new finding on its file in a pull
+                    request (on by itself in GitHub Actions)
 `;
+
+/** GitHub Actions workflow commands: each new finding as an error on its file and line. */
+function annotations(found, root) {
+  const data = (text) => text.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+  const property = (text) => data(text).replace(/:/g, '%3A').replace(/,/g, '%2C');
+  // Paths from the repository root, which is where GitHub looks for them.
+  const base = process.env.GITHUB_WORKSPACE || process.cwd();
+  return found.flatMap(({ message, at }) => (at.length ? at : [{}]).map(({ file, line }) => {
+    const where = file ? [`file=${property(relative(base, join(root, file)).split(sep).join('/'))}`, ...(line ? [`line=${line}`] : [])] : [];
+    return `::error ${[...where, 'title=Originality'].join(',')}::${data(message)}`;
+  }));
+}
 
 /** Splits "a, rgb(1 2 3) #fff" on commas and spaces outside brackets. */
 function splitColours(text) {
@@ -614,7 +952,7 @@ function splitColours(text) {
 
 function main(args) {
   const valued = ['--root', '--config', '--colours', '--colors', '--markdown'];
-  const flags = ['--write-baseline', '--check', '--json', '--help', '-h'];
+  const flags = ['--write-baseline', '--check', '--json', '--github', '--help', '-h'];
   for (let i = 0; i < args.length; i += 1) {
     if (valued.includes(args[i])) {
       if (args[i + 1] === undefined) {
@@ -642,7 +980,7 @@ function main(args) {
       const j = judgeColour(colour, config);
       if (!j) {
         unreadable += 1;
-        console.log(`${colour}  not a colour this reads (hex, rgb, hsl, oklch, oklab)`);
+        console.log(`${colour}  not a colour this reads (hex, rgb, hsl, oklch, oklab, a CSS name)`);
         continue;
       }
       const label = colour.startsWith('#') ? j.hex : `${colour} = ${j.hex}`;
@@ -665,13 +1003,18 @@ function main(args) {
       process.stderr.write(`No baseline at ${baselinePath}. Run with --write-baseline first.\n`);
       return 2;
     }
-    const found = regressions(now, JSON.parse(readFileSync(baselinePath, 'utf8')), config);
+    const baseline = JSON.parse(readFileSync(baselinePath, 'utf8'));
+    const found = regressions(now, baseline, config);
+    if (baseline.emoji === undefined || baseline.shape?.glass === undefined) {
+      console.log('The baseline is from an older version: emoji, gradient text and glass start counting once it is written again.');
+    }
     if (!found.length) {
       console.log('No new findings since the baseline.');
       return 0;
     }
     console.log(`New since the baseline (${found.length}):`);
-    for (const line of found) console.log(`  ${line}`);
+    for (const { message } of found) console.log(`  ${message}`);
+    if (args.includes('--github') || process.env.GITHUB_ACTIONS === 'true') for (const line of annotations(found, root)) console.log(line);
     return 1;
   }
   if (args.includes('--json')) console.log(JSON.stringify(now, null, 1));
