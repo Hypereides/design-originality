@@ -14,9 +14,9 @@ const TEMPLATE = join(HERE, 'fixtures', 'template');
 const run = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' });
 
 /** A copy of the sample project to change without touching the original. */
-function copyFixture(t) {
+function copyFixture(t, fixture = FIXTURE) {
   const dir = mkdtempSync(join(tmpdir(), 'originality-'));
-  cpSync(FIXTURE, dir, { recursive: true });
+  cpSync(fixture, dir, { recursive: true });
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -117,7 +117,7 @@ test('finds the theme of a project with no settings', () => {
   assert.deepEqual(now.theme.files, ['src/lib/colors.ts', 'tailwind.config.ts', 'src/index.css']);
   assert.deepEqual(Object.entries(now.tokens).map(([name, t]) => `${name} ${t.verdict}`), [
     'chart.sales own', 'chart.visits own',
-    'theme.extend.colors.brand.500 stock', 'theme.extend.colors.brand.600 stock',
+    'theme.extend.colors.brand.500 stock', 'theme.extend.colors.brand.600 stock', 'theme.extend.colors.blue.500 own',
     '@layer base :root --background stock', '@layer base :root --foreground stock', '@layer base :root --primary stock',
     '@layer base .dark --background stock', '@layer base .dark --primary stock',
   ]);
@@ -125,6 +125,24 @@ test('finds the theme of a project with no settings', () => {
   // What's left in the style file, and a file named tokens that isn't a theme.
   assert.equal(now.colours.literals, 2);
   assert.equal(now.colours.files, 2);
+});
+
+test('Tailwind classes whose colour the project redefines are not stock', (t) => {
+  // theme.extend.colors.blue[500] and @theme { --color-rose-*: initial }.
+  const now = scan(TEMPLATE, loadConfig(TEMPLATE));
+  assert.equal(now.colours.tailwindClasses, 2); // text-blue-600, text-slate-600
+  assert.equal(now.colours.tailwindRedefined, 2); // bg-blue-500, bg-rose-100
+
+  // theme.colors replaces the whole palette, except what points back to it.
+  const dir = copyFixture(t, TEMPLATE);
+  writeFileSync(join(dir, 'tailwind.config.ts'), "import colors from 'tailwindcss/colors';\nexport default { theme: { colors: { blue: colors.blue, ink: '#1d1d1f' } } };\n");
+  const replaced = scan(dir, loadConfig(dir));
+  assert.equal(replaced.colours.tailwindClasses, 2); // bg-blue-500, text-blue-600
+  assert.equal(replaced.colours.tailwindRedefined, 2);
+
+  // Spreading the default palette keeps it.
+  writeFileSync(join(dir, 'tailwind.config.ts'), "export default { theme: { colors: { ...colors, ink: '#1d1d1f' } } };\n");
+  assert.equal(scan(dir, loadConfig(dir)).colours.tailwindClasses, 3); // all but bg-rose-100
 });
 
 test('an unchanged project has no regressions; new findings do', () => {

@@ -525,7 +525,93 @@ function tailwindClassPattern(config) {
   const hues = [...new Set(stockColours(config).filter((s) => s.set.startsWith('Tailwind')).map((s) => s.name.match(/^([a-z]+)-\d+$/)?.[1]).filter(Boolean))];
   if (!hues.length) return null;
   const utilities = 'bg|text|border(?:-[trblxyse])?|from|via|to|ring|ring-offset|fill|stroke|outline|decoration|divide|placeholder|accent|caret|shadow|inset-shadow|inset-ring';
-  return new RegExp(String.raw`\b(?:${utilities})-(?:${hues.join('|')})-(?:50|[1-9]00|950)\b`, 'g');
+  return new RegExp(String.raw`\b(?:${utilities})-(${hues.join('|')})-(50|[1-9]00|950)\b`, 'g');
+}
+
+/** The text between the brace at `open` and its partner. */
+function braced(src, open) {
+  let depth = 0, quote = null;
+  for (let i = open; i < src.length; i += 1) {
+    const ch = src[i];
+    if (quote) {
+      if (ch === '\\') i += 1;
+      else if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'" || ch === '`') quote = ch;
+    else if (ch === '{' || ch === '[' || ch === '(') depth += 1;
+    else if (ch === '}' || ch === ']' || ch === ')') {
+      depth -= 1;
+      if (depth === 0) return src.slice(open + 1, i);
+    }
+  }
+  return src.slice(open + 1);
+}
+
+/** The top-level `key: value` entries of an object's text, values as text. */
+function entries(body) {
+  const out = new Map();
+  let depth = 0, quote = null, start = 0;
+  const parts = [];
+  for (let i = 0; i <= body.length; i += 1) {
+    const ch = body[i];
+    if (quote) {
+      if (ch === '\\') i += 1;
+      else if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'" || ch === '`') quote = ch;
+    else if ('{[('.includes(ch ?? '_')) depth += 1;
+    else if ('}])'.includes(ch ?? '_')) depth -= 1;
+    else if ((ch === ',' && depth === 0) || i === body.length) {
+      parts.push(body.slice(start, i));
+      start = i + 1;
+    }
+  }
+  for (const part of parts) {
+    const m = part.match(/^\s*(?:\.\.\.([\w$.]+)|(['"]?)([\w$-]+)\2\s*:\s*([\s\S]*?))\s*$/);
+    if (m) out.set(m[1] ? `...${m[1]}` : m[3], m[1] ? '' : m[4]);
+  }
+  return out;
+}
+
+const valueOf = (map, key) => {
+  const value = map.get(key)?.trim();
+  return value?.startsWith('{') ? entries(braced(value, 0)) : null;
+};
+
+/**
+ * Tailwind palette colours the project redefines, so classes using them aren't
+ * stock: @theme blocks (Tailwind 4) and theme.colors / theme.extend.colors in a
+ * Tailwind config (Tailwind 3). { all, hues: Set, shades: Set("blue-500") }.
+ */
+function tailwindRedefined(root, config) {
+  const out = { all: false, kept: new Set(), hues: new Set(), shades: new Set() };
+  const files = collect(root, config.include, config, (name) => /^tailwind\.config\.(?:[cm]?js|ts)$/.test(name) || kindOf(name) === 'style');
+  for (const path of files) {
+    const src = readFileSync(path, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+    if (kindOf(path) === 'style') {
+      for (const block of src.matchAll(/@theme\b[^{]*\{([^}]*)\}/g)) {
+        if (/--color-\*\s*:\s*initial/.test(block[1])) out.all = true;
+        for (const [, hue] of block[1].matchAll(/--color-([a-z]+)-\*\s*:\s*initial/g)) out.hues.add(hue);
+        for (const [, shade] of block[1].matchAll(/--color-([a-z]+-(?:50|[1-9]00|950))\s*:/g)) out.shades.add(shade);
+      }
+      continue;
+    }
+    const at = src.search(/\btheme\s*:\s*\{/);
+    if (at < 0) continue;
+    const theme = entries(braced(src, src.indexOf('{', at)));
+    const replaced = valueOf(theme, 'colors');
+    if (replaced) {
+      // theme.colors replaces the palette, except what it spreads or points back to.
+      if (![...replaced.keys()].some((key) => /^\.\.\.(?:colors|defaultTheme\.colors|tailwindColors)$/.test(key))) {
+        out.all = true;
+        for (const [key, value] of replaced) if (/^colors\.\w+$/.test(value.trim())) out.kept.add(key);
+      }
+    }
+    const extended = valueOf(valueOf(theme, 'extend') ?? new Map(), 'colors');
+    for (const [hue, value] of extended ?? []) {
+      if (!value.trim().startsWith('{')) continue; // a single colour is bg-blue, not a shade
+      for (const shade of entries(braced(value.trim(), 0)).keys()) out.shades.add(`${hue}-${shade}`);
+    }
+  }
+  return out;
 }
 
 const byCount = (a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0]));
@@ -537,13 +623,15 @@ export function scan(root = process.cwd(), config = loadConfig(root)) {
   const phrases = [...STOCK_PHRASES, ...config.phrases.map((p) => new RegExp(p, 'i'))];
   const overused = new Set([...OVERUSED_FONTS, ...config.fonts].map(fontKey));
   const tailwind = config.tailwindClasses ? tailwindClassPattern(config) : null;
+  const redefined = tailwind ? tailwindRedefined(root, config) : null;
+  const isRedefined = (hue, shade) => (redefined.all && !redefined.kept.has(hue)) || redefined.hues.has(hue) || redefined.shades.has(`${hue}-${shade}`);
   const stockHex = new Map();
   const isStock = (hex) => {
     if (!stockHex.has(hex)) stockHex.set(hex, judgeColour(hex, config).verdict === 'stock');
     return stockHex.get(hex);
   };
   const literalCounts = new Map(), radius = new Map(), fonts = new Map(), icons = new Map(), found = [];
-  let literals = 0, literalFiles = 0, stockLiterals = 0, tailwindClasses = 0, gradients = 0, emDashes = 0;
+  let literals = 0, literalFiles = 0, stockLiterals = 0, tailwindClasses = 0, tailwindRedefinedClasses = 0, gradients = 0, emDashes = 0;
   for (const path of sourceFiles(root, config)) {
     const kind = kindOf(path);
     if (kind === 'other') continue;
@@ -574,7 +662,12 @@ export function scan(root = process.cwd(), config = loadConfig(root)) {
         if (colour && colour.alpha === 1 && !/^#(?:000000|ffffff)$/.test(colour.hex) && isStock(colour.hex)) stockLiterals += 1;
       }
     }
-    if (tailwind) tailwindClasses += (src.match(tailwind) || []).length;
+    if (tailwind) {
+      for (const [, hue, shade] of src.matchAll(tailwind)) {
+        if (isRedefined(hue, shade)) tailwindRedefinedClasses += 1;
+        else tailwindClasses += 1;
+      }
+    }
     gradients += (src.match(GRADIENT) || []).length;
     for (const m of src.matchAll(RADIUS)) {
       const value = m[1] ?? m[2] ?? m[3];
@@ -594,7 +687,7 @@ export function scan(root = process.cwd(), config = loadConfig(root)) {
     theme: { auto: theme.auto, files: theme.auto ? [...new Set(Object.values(tokens).map((t) => t.file))] : theme.files.map((path) => relative(root, path).split(sep).join('/')) },
     tokens,
     colours: {
-      literals, files: literalFiles, distinct: literalCounts.size, stockLiterals, tailwindClasses,
+      literals, files: literalFiles, distinct: literalCounts.size, stockLiterals, tailwindClasses, tailwindRedefined: tailwindRedefinedClasses,
       top: [...literalCounts.entries()].sort(byCount).slice(0, 10).map(([value, count]) => ({ value, count })),
     },
     fonts: [...fonts.values()].sort((a, b) => a.family.localeCompare(b.family)),
@@ -661,7 +754,10 @@ export function markdown(now, config = DEFAULTS) {
   lines.push('', '## Colours typed outside the theme', '',
     `${c.literals} in ${c.files} files (${c.distinct} different); ${c.stockLiterals} of them are stock colours.` +
       (c.top.length ? ` Most used: ${c.top.map((v) => `\`${v.value}\` ×${v.count}`).join(', ')}.` : ''));
-  if (config.tailwindClasses) lines.push('', `Tailwind classes using a default palette colour (like \`bg-slate-900\`): ${c.tailwindClasses}.`);
+  if (config.tailwindClasses) {
+    const own = c.tailwindRedefined ? ` Not counted: ${c.tailwindRedefined} that use colours the project's Tailwind theme redefines.` : '';
+    lines.push('', `Tailwind classes using a default palette colour (like \`bg-slate-900\`): ${c.tailwindClasses}.${own}`);
+  }
   lines.push('', '## Fonts', '', ...(now.fonts.length ? now.fonts.map((f) => `- ${f.family}${f.overused ? ' (on the overused list)' : ''}`) : ['None found.']));
   lines.push('', '## Words', '', `Em dashes in what people read: ${now.emDashes}.`);
   lines.push('', `## Stock phrases (${now.phrases.length})`, '',
