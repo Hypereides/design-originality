@@ -468,7 +468,7 @@ export const STOCK_PHRASES = [
   /\bready to [^.?!]{3,40}\?/i, /\bjoin (?:thousands|millions|hundreds) of\b/i,
   /\bjoin (?:over |more than )?\d[\d,.]*\s*[km]?\+? (?:\w+ )?(?:users|people|teams|customers|creators|members|athletes)\b/i,
   /\b(?:trusted|loved) by (?:thousands|millions|teams|leading|over|\d)/i, /\bthe future of\b/i, /\bstreamlin(?:e|es|ed|ing)\b/i,
-  /\bredefin(?:e|es|ed|ing)\b/i, /\bhassle[- ]free\b/i, /\bskyrocket/i, /\bturbocharge/i, /\bstay ahead of the (?:curve|competition|game)\b/i,
+  /\bredefin(?:e|es|ed|ing) (?:the way|how|what)\b/i, /\bhassle[- ]free\b/i, /\bskyrocket/i, /\bturbocharge/i, /\bstay ahead of the (?:curve|competition|game)\b/i,
   /\bin the realm of\b/i, /\b(?:ever-changing|rapidly evolving|digital|modern|competitive) landscape\b/i, /\bholistic\b/i,
   /\btransformative\b/i, /\beverything you need,? (?:in one place|to succeed|and more)\b/i, /\bnext-gen(?:eration)?\b/i,
   /\bworld[- ]class\b/i, /\b(?:to|reach) new heights\b/i, /\bstunning\b/i, /\bsleek\b/i, /\bresonates? with\b/i,
