@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, appendFileSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deltaE2000, parseColour, toHex, toLab, judgeColour, ownDistance, loadConfig, scan, regressions, markdown } from '../originality.mjs';
 
@@ -11,7 +11,10 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI = join(HERE, '..', 'originality.mjs');
 const FIXTURE = join(HERE, 'fixtures', 'app');
 const TEMPLATE = join(HERE, 'fixtures', 'template');
-const run = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' });
+// Outside GitHub Actions, whatever runs the tests.
+const env = { ...process.env, GITHUB_ACTIONS: '' };
+const run = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', env });
+const messages = (found) => found.map((f) => f.message);
 
 /** A copy of the sample project to change without touching the original. */
 function copyFixture(t, fixture = FIXTURE) {
@@ -99,6 +102,9 @@ test('scans the sample project', () => {
   assert.equal(tokens['palette.accent'], 'stock');
   assert.equal(now.tokens['palette.warn'].hex, '#d65a31');
   assert.match(now.tokens[':root --brand'].nearest, /^Tailwind 4 blue-500/);
+  // Where each one is, for --check to point at.
+  assert.deepEqual([now.tokens['palette.chart[2]'], now.tokens[':root --brand'], now.tokens['@media (prefers-color-scheme: dark) :root --page']]
+    .map((t) => `${t.file}:${t.line}`), ['src/theme.ts:7', 'src/tokens.css:4', 'src/tokens.css:9']);
 
   // #ef4444 in Home.tsx; in site.css #000, #fff, a translucent shadow, tomato,
   // black and white by name and a bare HSL custom property. The theme files, the
@@ -181,7 +187,7 @@ test('an unchanged project has no regressions; new findings do', () => {
   now.emoji += 1;
   now.shape.glass += 1;
   now.fonts.push({ family: 'Montserrat', overused: true, files: 1 });
-  const found = regressions(now, baseline, config);
+  const found = messages(regressions(now, baseline, config));
   assert.equal(found.length, 6);
   assert.match(found.join('\n'), /stock phrase "unleash" at src\/Home\.tsx:9/);
   assert.match(found.join('\n'), /overused font added: Montserrat/);
@@ -201,13 +207,13 @@ test('a baseline from before a measure existed starts that measure at the next b
 test('new theme colours must be their own, unless kept on purpose', () => {
   const config = loadConfig(FIXTURE);
   const now = scan(FIXTURE, config);
-  const found = regressions(now, { ...now, tokens: {} }, config);
+  const found = messages(regressions(now, { ...now, tokens: {} }, config));
   assert.ok(found.some((line) => line.startsWith('theme colour palette.accent #3b82f6')));
   assert.ok(!found.some((line) => line.includes('palette.ink')), 'kept colour flagged');
   assert.ok(!found.some((line) => line.includes('palette.background')), 'own colour flagged');
 
   // Looser: only a copy of a stock colour fails.
-  const loose = regressions(now, { ...now, tokens: {} }, { ...config, newThemeColours: 'not-stock' });
+  const loose = messages(regressions(now, { ...now, tokens: {} }, { ...config, newThemeColours: 'not-stock' }));
   assert.ok(loose.some((line) => line.startsWith('theme colour palette.accent #3b82f6')));
   assert.ok(!loose.some((line) => line.includes('palette.warn')), 'near copy flagged when only stock should be');
 });
@@ -229,13 +235,27 @@ test('command line: baseline and check', (t) => {
   const clean = run('--root', dir, '--check');
   assert.equal(clean.status, 0, clean.stdout + clean.stderr);
 
-  appendFileSync(join(dir, 'src/Home.tsx'), "export const tagline = 'Elevate your mornings';\n");
+  appendFileSync(join(dir, 'src/Home.tsx'), "export const tagline = 'Elevate your mornings';\nexport const note = 'Plan, then rest — every week';\n");
   const theme = join(dir, 'src/theme.ts');
   writeFileSync(theme, readFileSync(theme, 'utf8').replace("background: '#0b1d26'", "background: '#0f172a'"));
   const dirty = run('--root', dir, '--check');
   assert.equal(dirty.status, 1);
   assert.match(dirty.stdout, /stock phrase "elevate your" at src\/Home\.tsx:13/);
   assert.match(dirty.stdout, /theme colour palette\.background #0f172a is ΔE 0 from Tailwind 3 slate-900/);
+  // A count says which files it went up in.
+  assert.match(dirty.stdout, /em dashes in what people read went up: 1 → 2 in src\/Home\.tsx /);
+  assert.doesNotMatch(dirty.stdout, /^::error/m);
+
+  // In a pull request each one is marked on its file, and line when it's known.
+  const marked = spawnSync(process.execPath, [CLI, '--root', dir, '--check'], { encoding: 'utf8', env: { ...env, GITHUB_ACTIONS: 'true', GITHUB_WORKSPACE: dirname(dir) } });
+  const lines = marked.stdout.split('\n').filter((line) => line.startsWith('::error'));
+  const folder = basename(dir);
+  assert.deepEqual(lines.map((line) => line.split('::')[1]), [
+    `error file=${folder}/src/theme.ts,line=3,title=Originality`,
+    `error file=${folder}/src/Home.tsx,line=13,title=Originality`,
+    `error file=${folder}/src/Home.tsx,title=Originality`,
+  ]);
+  assert.match(lines[2], /::em dashes in what people read went up: 1 → 2 in src\/Home\.tsx/);
 });
 
 test('command line: rejects unknown options and missing values', () => {

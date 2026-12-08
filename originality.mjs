@@ -352,6 +352,11 @@ function scriptTokens(src) {
   const quoted = `'(?:${colour})'|"(?:${colour})"|\`(?:${colour})\``;
   const re = new RegExp(String.raw`(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|([\w$]+|'[^'\n]*'|"[^"\n]*")\s*[:=]\s*([{[]|${quoted})|(${quoted})|([{[])|([}\]])`, 'g');
   const out = [], stack = [], unnamed = new Map();
+  let line = 1, counted = 0;
+  const lineAt = (index) => {
+    for (; counted < index; counted += 1) if (src[counted] === '\n') line += 1;
+    return line;
+  };
   for (const m of src.matchAll(re)) {
     if (m[1]) continue;
     if (m[6]) stack.pop();
@@ -360,11 +365,11 @@ function scriptTokens(src) {
       // A colour in a list: named by where it sits and its place, palette.chart[2].
       const at = stack.filter(Boolean).join('.') || 'colour';
       unnamed.set(at, (unnamed.get(at) || 0) + 1);
-      out.push({ name: `${at}[${unnamed.get(at)}]`, value: value(m[4]) });
+      out.push({ name: `${at}[${unnamed.get(at)}]`, value: value(m[4]), line: lineAt(m.index) });
     } else {
       const key = m[2].replace(/^['"]|['"]$/g, '');
       if (m[3] === '{' || m[3] === '[') stack.push(key);
-      else out.push({ name: [...stack.filter(Boolean), key].join('.'), value: value(m[3]) });
+      else out.push({ name: [...stack.filter(Boolean), key].join('.'), value: value(m[3]), line: lineAt(m.index) });
     }
   }
   return out;
@@ -373,15 +378,17 @@ function scriptTokens(src) {
 /** Theme colours in CSS, SCSS or Less: each declaration named by its selectors, `:root --brand`. */
 function styleTokens(src) {
   const out = [], stack = [];
-  let buffer = '';
+  let buffer = '', line = 1, at = 1;
   const declare = () => {
     const m = buffer.match(/^\s*([$@]?[\w-]+)\s*:\s*([\s\S]+?)\s*$/);
     buffer = '';
     if (!m) return;
     const colours = coloursIn(`${m[1]}: ${m[2]};`);
-    colours.forEach((value, i) => out.push({ name: [...stack, m[1]].join(' ') + (colours.length > 1 ? ` [${i + 1}]` : ''), value }));
+    colours.forEach((value, i) => out.push({ name: [...stack, m[1]].join(' ') + (colours.length > 1 ? ` [${i + 1}]` : ''), value, line: at }));
   };
-  for (const ch of src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')) {
+  // Comments go, their line breaks stay, so lines still count right.
+  for (const ch of src.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, '')).replace(/^\s*\/\/.*$/gm, '')) {
+    if (ch === '\n') line += 1;
     if (ch === '{') {
       stack.push(buffer.trim().replace(/\s+/g, ' '));
       buffer = '';
@@ -389,7 +396,10 @@ function styleTokens(src) {
       declare();
       stack.pop();
     } else if (ch === ';') declare();
-    else buffer += ch;
+    else {
+      if (!buffer.trim() && /\S/.test(ch)) at = line;
+      buffer += ch;
+    }
   }
   return out;
 }
@@ -404,7 +414,11 @@ function jsonTokens(node, path = [], out = []) {
 /** The colours a theme file defines, named by where they sit: { name, value }[]. */
 export function readTokens(path) {
   const src = readFileSync(path, 'utf8');
-  if (path.endsWith('.json')) return jsonTokens(JSON.parse(src));
+  if (path.endsWith('.json')) {
+    // JSON keeps no positions: the line of the value's first appearance.
+    const lineOf = (value) => src.slice(0, Math.max(0, src.indexOf(JSON.stringify(value)))).split('\n').length;
+    return jsonTokens(JSON.parse(src)).map((token) => ({ ...token, line: lineOf(token.value) }));
+  }
   return kindOf(path) === 'style' ? styleTokens(src) : scriptTokens(src);
 }
 
@@ -422,9 +436,9 @@ function themeTokens(root, config, theme) {
     }
     if (!theme.files.includes(path)) found = found.filter(({ name }) => isCustomProperty(name));
     const file = relative(root, path).split(sep).join('/');
-    for (const { name, value } of found) {
+    for (const { name, value, line } of found) {
       const judged = judgeColour(value, config);
-      if (judged) tokens[tokens[name] ? `${name} (${file})` : name] = { ...judged, file };
+      if (judged) tokens[tokens[name] ? `${name} (${file})` : name] = { ...judged, file, line };
     }
   }
   return tokens;
@@ -711,6 +725,12 @@ export function scan(root = process.cwd(), config = loadConfig(root)) {
   const literalCounts = new Map(), radius = new Map(), fonts = new Map(), icons = new Map(), found = [];
   let literals = 0, literalFiles = 0, stockLiterals = 0, tailwindClasses = 0, tailwindRedefinedClasses = 0, gradients = 0, emDashes = 0;
   let emoji = 0, gradientText = 0, glass = 0, purple = 0;
+  // Each count per file, so --check can say where a count went up.
+  const byFile = {};
+  const tally = (file, key, n) => {
+    if (n) (byFile[file] ??= {})[key] = (byFile[file][key] ?? 0) + n;
+    return n;
+  };
   for (const path of sourceFiles(root, config)) {
     const kind = kindOf(path);
     if (kind === 'other') continue;
@@ -718,8 +738,8 @@ export function scan(root = process.cwd(), config = loadConfig(root)) {
     const src = readFileSync(path, 'utf8');
     readable(kind, src).forEach((texts, index) => {
       for (const text of texts) {
-        emDashes += (text.match(/—/g) || []).length;
-        emoji += (text.match(EMOJI) || []).length;
+        emDashes += tally(rel, 'emDashes', (text.match(/—/g) || []).length);
+        emoji += tally(rel, 'emoji', (text.match(EMOJI) || []).length);
         for (const phrase of phrases) {
           const hit = text.match(phrase);
           if (hit) found.push({ file: rel, line: index + 1, phrase: hit[0].toLowerCase(), text: text.trim().slice(0, 120) });
@@ -732,32 +752,32 @@ export function scan(root = process.cwd(), config = loadConfig(root)) {
       // Found automatically, custom properties are the theme: what's left is typed in.
       const colours = coloursIn(theme.auto && kind === 'style' ? src.replace(CUSTOM_PROPERTY, '') : src);
       if (colours.length) literalFiles += 1;
-      literals += colours.length;
+      literals += tally(rel, 'literals', colours.length);
       for (const value of colours) {
         const key = value.toLowerCase().replace(/\s+/g, ' ');
         literalCounts.set(key, (literalCounts.get(key) || 0) + 1);
         // Translucent colours (shadows, scrims) and pure black and white are
         // everyone's: counted, not judged.
         const colour = parseColour(value);
-        if (colour && colour.alpha === 1 && !/^#(?:000000|ffffff)$/.test(colour.hex) && isStock(colour.hex)) stockLiterals += 1;
+        if (colour && colour.alpha === 1 && !/^#(?:000000|ffffff)$/.test(colour.hex) && isStock(colour.hex)) stockLiterals += tally(rel, 'stockLiterals', 1);
       }
     }
     if (tailwind) {
       for (const [, hue, shade] of src.matchAll(tailwind)) {
         if (isRedefined(hue, shade)) tailwindRedefinedClasses += 1;
-        else tailwindClasses += 1;
+        else tailwindClasses += tally(rel, 'tailwindClasses', 1);
       }
     }
-    gradients += (src.match(GRADIENT) || []).length;
-    gradientText += countApart(src, GRADIENT_TEXT);
-    glass += countApart(src, GLASS);
+    gradients += tally(rel, 'gradients', (src.match(GRADIENT) || []).length);
+    gradientText += tally(rel, 'gradientText', countApart(src, GRADIENT_TEXT));
+    glass += tally(rel, 'glass', countApart(src, GLASS));
     purple += purpleGradients(src);
     for (const m of src.matchAll(RADIUS)) {
       const value = m[1] ?? m[2] ?? m[3];
       radius.set(value, (radius.get(value) || 0) + 1);
     }
     for (const family of new Set(fontsIn(src))) {
-      const entry = fonts.get(fontKey(family)) ?? { family, overused: overused.has(fontKey(family)), files: 0 };
+      const entry = fonts.get(fontKey(family)) ?? { family, overused: overused.has(fontKey(family)), files: 0, file: rel };
       entry.files += 1;
       fonts.set(fontKey(family), entry);
     }
@@ -782,10 +802,14 @@ export function scan(root = process.cwd(), config = loadConfig(root)) {
       gradients, purpleGradients: purple, gradientText, glass,
     },
     icons: [...icons.entries()].sort(byCount).map(([set, files]) => ({ set, files })),
+    byFile,
   };
 }
 
-/** What a change made worse than the saved baseline. Each entry fails --check. */
+/**
+ * What a change made worse than the saved baseline: { message, at: [{ file, line }] }[].
+ * Each entry fails --check; `at` is where, when it can be told.
+ */
 export function regressions(now, baseline, config = DEFAULTS) {
   const out = [];
   for (const [name, token] of Object.entries(now.tokens)) {
@@ -793,30 +817,39 @@ export function regressions(now, baseline, config = DEFAULTS) {
     if (keptHex(config, name) === token.hex) continue; // kept on purpose, listed in the report
     const strict = config.newThemeColours === 'own';
     if (strict ? token.verdict !== 'own' : token.verdict === 'stock') {
-      out.push(`theme colour ${name} ${token.hex} is ΔE ${token.distance} from ${token.nearest}; a new theme colour needs ${strict ? token.needs : Math.min(config.thresholds.stock, token.needs)}+`);
+      const needs = strict ? token.needs : Math.min(config.thresholds.stock, token.needs);
+      out.push({ message: `theme colour ${name} ${token.hex} is ΔE ${token.distance} from ${token.nearest}; a new theme colour needs ${needs}+`, at: token.file ? [{ file: token.file, line: token.line }] : [] });
     }
   }
   // A baseline written before a measure existed doesn't hold it: that measure starts at the next baseline.
-  const rose = (what, before, after = 0, hint = '') => {
-    if (before !== undefined && after > before) out.push(`${what} went up: ${before} → ${after}${hint}`);
+  const rose = (key, what, before, after = 0, hint = '') => {
+    if (before === undefined || after <= before) return;
+    // The files where it went up, when the baseline has counts per file.
+    const files = baseline.byFile
+      ? Object.keys(now.byFile ?? {}).filter((file) => (now.byFile[file][key] ?? 0) > (baseline.byFile[file]?.[key] ?? 0))
+      : [];
+    const where = files.length ? ` in ${files.slice(0, 5).join(', ')}${files.length > 5 ? ` and ${files.length - 5} more` : ''}` : '';
+    out.push({ message: `${what} went up: ${before} → ${after}${where}${hint}`, at: files.map((file) => ({ file })) });
   };
-  rose('colours typed outside the theme', baseline.colours.literals, now.colours.literals, ' (use the theme)');
-  rose('typed-in stock colours', baseline.colours.stockLiterals, now.colours.stockLiterals);
-  rose('stock Tailwind colour classes', baseline.colours.tailwindClasses, now.colours.tailwindClasses);
+  rose('literals', 'colours typed outside the theme', baseline.colours.literals, now.colours.literals, ' (use the theme)');
+  rose('stockLiterals', 'typed-in stock colours', baseline.colours.stockLiterals, now.colours.stockLiterals);
+  rose('tailwindClasses', 'stock Tailwind colour classes', baseline.colours.tailwindClasses, now.colours.tailwindClasses);
   const known = new Map();
   for (const p of baseline.phrases) known.set(`${p.file}|${p.phrase}`, (known.get(`${p.file}|${p.phrase}`) || 0) + 1);
   for (const p of now.phrases) {
     const key = `${p.file}|${p.phrase}`;
     if (known.get(key) > 0) known.set(key, known.get(key) - 1);
-    else out.push(`stock phrase "${p.phrase}" at ${p.file}:${p.line}: ${p.text}`);
+    else out.push({ message: `stock phrase "${p.phrase}" at ${p.file}:${p.line}: ${p.text}`, at: [{ file: p.file, line: p.line }] });
   }
   const knownFonts = new Set(baseline.fonts.filter((f) => f.overused).map((f) => fontKey(f.family)));
-  for (const f of now.fonts) if (f.overused && !knownFonts.has(fontKey(f.family))) out.push(`overused font added: ${f.family}`);
-  rose('gradients', baseline.shape.gradients, now.shape.gradients);
-  rose('gradient text', baseline.shape.gradientText, now.shape.gradientText);
-  rose('frosted glass (backdrop blur)', baseline.shape.glass, now.shape.glass);
-  rose('em dashes in what people read', baseline.emDashes, now.emDashes, ' (a stock tell of machine-written copy)');
-  rose('emoji in what people read', baseline.emoji, now.emoji);
+  for (const f of now.fonts) {
+    if (f.overused && !knownFonts.has(fontKey(f.family))) out.push({ message: `overused font added: ${f.family}${f.file ? ` in ${f.file}` : ''}`, at: f.file ? [{ file: f.file }] : [] });
+  }
+  rose('gradients', 'gradients', baseline.shape.gradients, now.shape.gradients);
+  rose('gradientText', 'gradient text', baseline.shape.gradientText, now.shape.gradientText);
+  rose('glass', 'frosted glass (backdrop blur)', baseline.shape.glass, now.shape.glass);
+  rose('emDashes', 'em dashes in what people read', baseline.emDashes, now.emDashes, ' (a stock tell of machine-written copy)');
+  rose('emoji', 'emoji in what people read', baseline.emoji, now.emoji);
   return out;
 }
 
@@ -879,7 +912,21 @@ const HELP = `Does it look like everything else?
 
   --root <dir>      the project to scan (default: this folder)
   --config <file>   settings (default: <root>/originality.config.json)
+  --github          with --check, mark each new finding on its file in a pull
+                    request (on by itself in GitHub Actions)
 `;
+
+/** GitHub Actions workflow commands: each new finding as an error on its file and line. */
+function annotations(found, root) {
+  const data = (text) => text.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+  const property = (text) => data(text).replace(/:/g, '%3A').replace(/,/g, '%2C');
+  // Paths from the repository root, which is where GitHub looks for them.
+  const base = process.env.GITHUB_WORKSPACE || process.cwd();
+  return found.flatMap(({ message, at }) => (at.length ? at : [{}]).map(({ file, line }) => {
+    const where = file ? [`file=${property(relative(base, join(root, file)).split(sep).join('/'))}`, ...(line ? [`line=${line}`] : [])] : [];
+    return `::error ${[...where, 'title=Originality'].join(',')}::${data(message)}`;
+  }));
+}
 
 /** Splits "a, rgb(1 2 3) #fff" on commas and spaces outside brackets. */
 function splitColours(text) {
@@ -899,7 +946,7 @@ function splitColours(text) {
 
 function main(args) {
   const valued = ['--root', '--config', '--colours', '--colors', '--markdown'];
-  const flags = ['--write-baseline', '--check', '--json', '--help', '-h'];
+  const flags = ['--write-baseline', '--check', '--json', '--github', '--help', '-h'];
   for (let i = 0; i < args.length; i += 1) {
     if (valued.includes(args[i])) {
       if (args[i + 1] === undefined) {
@@ -960,7 +1007,8 @@ function main(args) {
       return 0;
     }
     console.log(`New since the baseline (${found.length}):`);
-    for (const line of found) console.log(`  ${line}`);
+    for (const { message } of found) console.log(`  ${message}`);
+    if (args.includes('--github') || process.env.GITHUB_ACTIONS === 'true') for (const line of annotations(found, root)) console.log(line);
     return 1;
   }
   if (args.includes('--json')) console.log(JSON.stringify(now, null, 1));
