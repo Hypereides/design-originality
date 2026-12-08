@@ -38,7 +38,8 @@ export const DEFAULTS = {
   // people read. Add "md" and "mdx" where the copy lives in Markdown (blogs, docs sites).
   extensions: ['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'vue', 'svelte', 'astro', 'html', 'htm', 'css', 'scss', 'sass', 'less'],
   // Files or folders that define the theme. Their colours are judged one by one;
-  // a colour anywhere else counts as typed in.
+  // a colour anywhere else counts as typed in. Left empty, the theme is found:
+  // CSS custom properties, Tailwind configs and files named like a theme.
   theme: [],
   // Theme colours kept on purpose although they sit near a stock one, by token
   // name: { "palette.ink": "#111827" } or { "palette.ink": { "hex": "#111827", "why": "..." } }.
@@ -284,10 +285,21 @@ function sourceFiles(root, config) {
   return collect(root, config.include, config, (name) => extensions.has(extname(name).slice(1).toLowerCase()) && !NOT_SOURCE.test(name));
 }
 
+// Found when no theme is set: a Tailwind config, or a script or JSON file named like a theme.
+const THEME_NAME = /^(?:tailwind\.config\.(?:[cm]?js|ts)|(?:app|base|default)?[-_.]?(?:theme|colou?rs|palette)\.(?:[cm]?js|tsx?|json)|(?:design[-_]?)?tokens\.json|design[-_]?tokens\.(?:[cm]?js|ts))$/i;
+
+/** The files that are all theme, and whether custom properties in every style file count as theme too. */
 function themeFiles(root, config) {
-  for (const entry of config.theme) if (!existsSync(resolve(root, entry))) throw new Error(`theme entry not found: ${entry}`);
-  return collect(root, config.theme, config, (name) => kindOf(name) !== 'other' || name.endsWith('.json'));
+  if (config.theme.length) {
+    for (const entry of config.theme) if (!existsSync(resolve(root, entry))) throw new Error(`theme entry not found: ${entry}`);
+    return { auto: false, files: collect(root, config.theme, config, (name) => kindOf(name) !== 'other' || name.endsWith('.json')) };
+  }
+  const named = (name) => THEME_NAME.test(name) && !NOT_SOURCE.test(name);
+  return { auto: true, files: collect(root, config.include, config, named).filter((path) => named(basename(path))) };
 }
+
+const CUSTOM_PROPERTY = /(?<![\w-])--[\w-]+\s*:[^;{}]*;?/g;
+const isCustomProperty = (name) => /(?:^| )--[\w-]+(?: \[\d+\])?$/.test(name);
 
 // A colour written in code. Hex needs a valid length and no word or & before it,
 // so "&#123;" and "#12345" aren't colours.
@@ -370,15 +382,25 @@ function jsonTokens(node, path = [], out = []) {
   return out;
 }
 
-function themeTokens(root, config) {
+function themeTokens(root, config, theme) {
   const tokens = {};
-  for (const path of themeFiles(root, config)) {
+  // Found automatically: the theme files, then the custom properties of every style file.
+  const styles = theme.auto ? sourceFiles(root, config).filter((path) => kindOf(path) === 'style' && !theme.files.includes(path)) : [];
+  for (const path of [...theme.files, ...styles]) {
     const src = readFileSync(path, 'utf8');
     const kind = kindOf(path);
-    const found = path.endsWith('.json') ? jsonTokens(JSON.parse(src)) : kind === 'style' ? styleTokens(src) : scriptTokens(src);
+    let found;
+    try {
+      found = path.endsWith('.json') ? jsonTokens(JSON.parse(src)) : kind === 'style' ? styleTokens(src) : scriptTokens(src);
+    } catch (error) {
+      if (theme.auto) continue; // a JSON file named like a theme that isn't one
+      throw error;
+    }
+    if (!theme.files.includes(path)) found = found.filter(({ name }) => isCustomProperty(name));
+    const file = relative(root, path).split(sep).join('/');
     for (const { name, value } of found) {
       const judged = judgeColour(value, config);
-      if (judged) tokens[tokens[name] ? `${name} (${relative(root, path).split(sep).join('/')})` : name] = judged;
+      if (judged) tokens[tokens[name] ? `${name} (${file})` : name] = { ...judged, file };
     }
   }
   return tokens;
@@ -505,7 +527,8 @@ const byCount = (a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])
 
 export function scan(root = process.cwd(), config = loadConfig(root)) {
   root = resolve(root);
-  const themes = new Set(themeFiles(root, config));
+  const theme = themeFiles(root, config);
+  const themes = new Set(theme.files);
   const phrases = [...STOCK_PHRASES, ...config.phrases.map((p) => new RegExp(p, 'i'))];
   const overused = new Set([...OVERUSED_FONTS, ...config.fonts].map(fontKey));
   const tailwind = config.tailwindClasses ? tailwindClassPattern(config) : null;
@@ -533,7 +556,8 @@ export function scan(root = process.cwd(), config = loadConfig(root)) {
     if (kind === 'prose') continue; // the rest is about the interface, not docs about it
     // The theme files are the theme itself, not colours typed in.
     if (!themes.has(path)) {
-      const colours = coloursIn(src);
+      // Found automatically, custom properties are the theme: what's left is typed in.
+      const colours = coloursIn(theme.auto && kind === 'style' ? src.replace(CUSTOM_PROPERTY, '') : src);
       if (colours.length) literalFiles += 1;
       literals += colours.length;
       for (const value of colours) {
@@ -558,10 +582,12 @@ export function scan(root = process.cwd(), config = loadConfig(root)) {
     }
     for (const [set, pattern] of Object.entries(STOCK_ICON_SETS)) if (pattern.test(src)) icons.set(set, (icons.get(set) || 0) + 1);
   }
+  const tokens = themeTokens(root, config, theme);
   const radii = [...radius.entries()].sort(byCount);
   const radiusTotal = radii.reduce((sum, [, n]) => sum + n, 0);
   return {
-    tokens: themeTokens(root, config),
+    theme: { auto: theme.auto, files: theme.auto ? [...new Set(Object.values(tokens).map((t) => t.file))] : theme.files.map((path) => relative(root, path).split(sep).join('/')) },
+    tokens,
     colours: {
       literals, files: literalFiles, distinct: literalCounts.size, stockLiterals, tailwindClasses,
       top: [...literalCounts.entries()].sort(byCount).slice(0, 10).map(([value, count]) => ({ value, count })),
@@ -608,8 +634,15 @@ export function markdown(now, config = DEFAULTS) {
     `A colour under ΔE ${t.stock} from a stock colour is the stock one; under ΔE ${t.own} a near copy (ΔE ${t.ownWhite} for near-whites and ${t.ownBlack} for near-blacks, which can't be owned).`,
     '', '## Theme colours', ''];
   const tokens = Object.entries(now.tokens);
-  if (!tokens.length) lines.push('No theme files set. Add `"theme": ["path/to/theme"]` to originality.config.json to judge them one by one.');
+  if (now.theme?.auto) {
+    const files = now.theme.files.length ? `: ${now.theme.files.map((f) => `\`${f}\``).join(', ')}` : '';
+    lines.push(`Found automatically (custom properties in style files, Tailwind configs and files named like a theme)${files}. To choose the files, set \`"theme"\` in originality.config.json.`, '');
+  }
+  if (!tokens.length) lines.push('No theme colours found.');
   else {
+    const distinct = [...new Map(tokens.map(([, c]) => [c.hex, c])).values()];
+    const share = (verdict) => `${Math.round((100 * distinct.filter((c) => c.verdict === verdict).length) / distinct.length)}%`;
+    lines.push(`${distinct.length} different colours: ${share('stock')} stock, ${share('near')} near copies, ${share('own')} own.`, '');
     lines.push('| Token | Colour | Nearest stock colour | ΔE | Verdict |', '|---|---|---|---|---|');
     for (const [name, c] of tokens) {
       const kept = keptHex(config, name) === c.hex ? ' (kept on purpose)' : '';

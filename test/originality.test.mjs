@@ -10,6 +10,7 @@ import { deltaE2000, parseColour, toHex, toLab, judgeColour, ownDistance, loadCo
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI = join(HERE, '..', 'originality.mjs');
 const FIXTURE = join(HERE, 'fixtures', 'app');
+const TEMPLATE = join(HERE, 'fixtures', 'template');
 const run = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' });
 
 /** A copy of the sample project to change without touching the original. */
@@ -108,6 +109,22 @@ test('scans the sample project', () => {
   assert.deepEqual(now.shape.radiusTop.map((r) => r.value).sort(), ['12', '14px', 'rounded-xl']);
   assert.deepEqual(now.icons, [{ set: 'Lucide', files: 1 }]);
   assert.match(markdown(now, loadConfig(FIXTURE)), /palette\.ink \| `#111827` .* stock \(kept on purpose\)/);
+});
+
+test('finds the theme of a project with no settings', () => {
+  const now = scan(TEMPLATE, loadConfig(TEMPLATE));
+  assert.equal(now.theme.auto, true);
+  assert.deepEqual(now.theme.files, ['src/lib/colors.ts', 'tailwind.config.ts', 'src/index.css']);
+  assert.deepEqual(Object.entries(now.tokens).map(([name, t]) => `${name} ${t.verdict}`), [
+    'chart.sales own', 'chart.visits own',
+    'theme.extend.colors.brand.500 stock', 'theme.extend.colors.brand.600 stock',
+    '@layer base :root --background stock', '@layer base :root --foreground stock', '@layer base :root --primary stock',
+    '@layer base .dark --background stock', '@layer base .dark --primary stock',
+  ]);
+  assert.equal(now.tokens['@layer base :root --primary'].hex, toHex('hsl(262.1 83.3% 57.8%)'));
+  // What's left in the style file, and a file named tokens that isn't a theme.
+  assert.equal(now.colours.literals, 2);
+  assert.equal(now.colours.files, 2);
 });
 
 test('an unchanged project has no regressions; new findings do', () => {
