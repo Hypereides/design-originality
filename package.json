@@ -2,6 +2,8 @@
   "name": "design-originality",
   "version": "0.2.0",
   "private": true,
+  "license": "MIT",
+  "author": "Panagiotis Polymeros",
   "description": "Measures how close an interface sits to stock, template and AI-default choices: colours, fonts, copy, gradients, icons.",
   "type": "module",
   "bin": {
@@ -10,7 +12,9 @@
   "files": [
     "originality.mjs",
     "stockColours.json",
-    "README.md"
+    "README.md",
+    "LICENSE",
+    "CREDITS.md"
   ],
   "scripts": {
     "test": "node --test test/originality.test.mjs"

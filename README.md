@@ -213,4 +213,10 @@ rebuilds every kit palette this way, at the versions it names.
 | `scripts/import-palette.mjs` | adds a palette from a kit's files |
 | `scripts/palettes.sh` | rebuilds the kit palettes from their published packages |
 | `CALIBRATION.md` | what it finds on eleven public projects |
+| `CREDITS.md` | where each stock palette comes from, and its licence |
 | `test/` | `npm test`: the CIEDE2000 reference pairs (Sharma, Wu and Dalal 2005), colour parsing, and two sample projects |
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). Copyright (c) 2026 Panagiotis Polymeros. The stock palettes come from other kits under
+their own licences, all MIT except Google's Material code (Apache 2.0); [CREDITS.md](CREDITS.md) lists them.
