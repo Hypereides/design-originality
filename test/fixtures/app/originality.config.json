@@ -1,0 +1,5 @@
+{
+  "extensions": ["ts", "tsx", "js", "html", "css", "md"],
+  "theme": ["src/theme.ts", "src/tokens.css"],
+  "kept": { "palette.ink": { "hex": "#111827", "why": "the text colour, kept on purpose" } }
+}

@@ -1,0 +1,163 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdtempSync, appendFileSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { deltaE2000, parseColour, toHex, toLab, judgeColour, ownDistance, loadConfig, scan, regressions, markdown } from '../originality.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const CLI = join(HERE, '..', 'originality.mjs');
+const FIXTURE = join(HERE, 'fixtures', 'app');
+const run = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' });
+
+/** A copy of the sample project to change without touching the original. */
+function copyFixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'originality-'));
+  cpSync(FIXTURE, dir, { recursive: true });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('CIEDE2000 matches the published test pairs (Sharma, Wu and Dalal 2005)', () => {
+  const pairs = [
+    [[50, 2.6772, -79.7751], [50, 0, -82.7485], 2.0425],
+    [[50, 3.1571, -77.2803], [50, 0, -82.7485], 2.8615],
+    [[50, 2.8361, -74.02], [50, 0, -82.7485], 3.4412],
+    [[50, 0, 0], [50, -1, 2], 2.3669],
+    [[50, 2.5, 0], [73, 25, -18], 27.1492],
+    [[60.2574, -34.0099, 36.2677], [60.4626, -34.1751, 39.4387], 1.2644],
+  ];
+  for (const [a, b, expected] of pairs) assert.ok(Math.abs(deltaE2000(a, b) - expected) < 1e-4, `${a} / ${b}: ${deltaE2000(a, b)}`);
+});
+
+test('reads the CSS colour forms and nothing else', () => {
+  assert.equal(toHex('#ABC'), '#aabbcc');
+  assert.equal(toHex('#3b82f680'), '#3b82f6');
+  assert.equal(toHex('rgb(59, 130, 246)'), '#3b82f6');
+  assert.equal(toHex('rgb(59 130 246 / 50%)'), '#3b82f6');
+  assert.equal(toHex('hsl(0 100% 50%)'), '#ff0000');
+  assert.equal(toHex('hsl(0.5turn, 100%, 50%)'), '#00ffff');
+  assert.equal(toHex('oklab(0.62796 0.22486 0.12585)'), '#ff0000');
+  assert.equal(toHex('oklch(100% 0 0)'), '#ffffff');
+  // Tailwind 4 publishes these hex values beside its oklch ones.
+  assert.equal(toHex('oklch(62.3% 0.214 259.815)'), '#2b7fff');
+  assert.equal(toHex('oklch(63.7% 0.237 25.331)'), '#fb2c36');
+  assert.equal(parseColour('#0008').alpha, 0x88 / 255);
+  assert.equal(parseColour('rgba(0, 0, 0, 0.2)').alpha, 0.2);
+  for (const not of ['blue', 'var(--x)', '#12345', 'rgb(1 2)', 'rgb(a b c)']) assert.equal(toHex(not), null, not);
+});
+
+test('Lab of white and black', () => {
+  const [L, a, b] = toLab('#ffffff');
+  assert.ok(Math.abs(L - 100) < 0.01 && Math.abs(a) < 0.01 && Math.abs(b) < 0.01);
+  assert.ok(Math.abs(toLab('#000000')[0]) < 0.01);
+});
+
+test('judges stock, near and own colours', () => {
+  const blue = judgeColour('#3b82f6');
+  assert.equal(blue.verdict, 'stock');
+  assert.equal(blue.distance, 0);
+  assert.match(blue.nearest, /^Tailwind 3 blue-500/);
+  assert.equal(judgeColour('rgb(180 65 44)').verdict, 'near');
+  assert.equal(judgeColour('#8a5a3c').verdict, 'own');
+  assert.equal(judgeColour('blue'), null);
+});
+
+test('whites and neutral darks have their own bar', () => {
+  assert.equal(ownDistance('#ffffff'), 4);
+  assert.equal(ownDistance('#0c130f'), 6);
+  assert.equal(ownDistance('#b4412c'), 8);
+  // A dark with a strong tint is judged like any colour.
+  assert.equal(ownDistance('#1a0a3a'), 8);
+});
+
+test('scans the sample project', () => {
+  const now = scan(FIXTURE, loadConfig(FIXTURE));
+  const tokens = Object.fromEntries(Object.entries(now.tokens).map(([name, t]) => [name, t.verdict]));
+  assert.deepEqual(Object.keys(tokens), [
+    'palette.background', 'palette.accent', 'palette.ink', 'palette.warn', 'palette.chart[1]', 'palette.chart[2]',
+    ':root --page', ':root --brand', '@media (prefers-color-scheme: dark) :root --page',
+  ]);
+  assert.equal(tokens['palette.accent'], 'stock');
+  assert.equal(now.tokens['palette.warn'].hex, '#d65a31');
+  assert.match(now.tokens[':root --brand'].nearest, /^Tailwind 4 blue-500/);
+
+  // #ef4444 in Home.tsx; #000, #fff and a translucent shadow in site.css. The theme
+  // files, the test file and the vendor folder don't count, and only #ef4444 is
+  // judged: black, white and translucent colours are everyone's.
+  assert.equal(now.colours.literals, 4);
+  assert.equal(now.colours.files, 2);
+  assert.equal(now.colours.stockLiterals, 1);
+  assert.equal(now.colours.tailwindClasses, 1);
+
+  // Fraunces twice (site.css and the NUMBER_FONT constant); Poppins from the Tailwind config.
+  assert.deepEqual(now.fonts.map((f) => [f.family, f.overused, f.files]), [
+    ['Fraunces', false, 2], ['Inter', true, 1], ['Poppins', true, 1], ['Space Grotesk', true, 1],
+  ]);
+  assert.deepEqual(now.phrases.map((p) => `${p.file}:${p.line} ${p.phrase}`), [
+    'docs/notes.md:3 say goodbye to', 'index.html:5 seamless', 'src/Home.tsx:8 unleash',
+  ]);
+  assert.equal(now.emDashes, 1);
+  assert.equal(now.shape.gradients, 2);
+  assert.deepEqual(now.shape.radiusTop.map((r) => r.value).sort(), ['12', '14px', 'rounded-xl']);
+  assert.deepEqual(now.icons, [{ set: 'Lucide', files: 1 }]);
+  assert.match(markdown(now, loadConfig(FIXTURE)), /palette\.ink \| `#111827` .* stock \(kept on purpose\)/);
+});
+
+test('an unchanged project has no regressions; new findings do', () => {
+  const config = loadConfig(FIXTURE);
+  const baseline = scan(FIXTURE, config);
+  assert.deepEqual(regressions(baseline, baseline, config), []);
+
+  const now = structuredClone(baseline);
+  now.phrases.push({ file: 'src/Home.tsx', line: 9, phrase: 'unleash', text: 'Unleash it again' });
+  now.colours.tailwindClasses += 1;
+  now.emDashes += 1;
+  now.fonts.push({ family: 'Montserrat', overused: true, files: 1 });
+  const found = regressions(now, baseline, config);
+  assert.equal(found.length, 4);
+  assert.match(found.join('\n'), /stock phrase "unleash" at src\/Home\.tsx:9/);
+  assert.match(found.join('\n'), /overused font added: Montserrat/);
+});
+
+test('new theme colours must be their own, unless kept on purpose', () => {
+  const config = loadConfig(FIXTURE);
+  const now = scan(FIXTURE, config);
+  const found = regressions(now, { ...now, tokens: {} }, config);
+  assert.ok(found.some((line) => line.startsWith('theme colour palette.accent #3b82f6')));
+  assert.ok(!found.some((line) => line.includes('palette.ink')), 'kept colour flagged');
+  assert.ok(!found.some((line) => line.includes('palette.background')), 'own colour flagged');
+});
+
+test('command line: --colours', () => {
+  const out = run('--colours', '#3b82f6, rgb(180 65 44) blue');
+  assert.equal(out.status, 1); // one of them isn't a colour
+  const lines = out.stdout.trim().split('\n');
+  assert.match(lines[0], /^#3b82f6 {2}stock {2}ΔE {4}0 from Tailwind 3 blue-500/);
+  assert.match(lines[1], /^rgb\(180 65 44\) = #b4412c {2}near /);
+  assert.match(lines[2], /^blue {2}not a colour/);
+  assert.equal(run('--colours', '#8a5a3c').status, 0);
+});
+
+test('command line: baseline and check', (t) => {
+  const dir = copyFixture(t);
+  assert.equal(run('--root', dir, '--check').status, 2); // no baseline yet
+  assert.equal(run('--root', dir, '--write-baseline').status, 0);
+  const clean = run('--root', dir, '--check');
+  assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+
+  appendFileSync(join(dir, 'src/Home.tsx'), "export const tagline = 'Elevate your mornings';\n");
+  const theme = join(dir, 'src/theme.ts');
+  writeFileSync(theme, readFileSync(theme, 'utf8').replace("background: '#0b1d26'", "background: '#0f172a'"));
+  const dirty = run('--root', dir, '--check');
+  assert.equal(dirty.status, 1);
+  assert.match(dirty.stdout, /stock phrase "elevate your" at src\/Home\.tsx:13/);
+  assert.match(dirty.stdout, /theme colour palette\.background #0f172a is ΔE 0 from Tailwind 3 slate-900/);
+});
+
+test('command line: rejects unknown options and missing values', () => {
+  assert.equal(run('--colour', '#fff').status, 2);
+  assert.equal(run('--root').status, 2);
+});

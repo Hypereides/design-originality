@@ -1,0 +1,21 @@
+{
+  "name": "design-originality",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Measures how close an interface sits to stock, template and AI-default choices: colours, fonts, copy, gradients, icons.",
+  "type": "module",
+  "bin": {
+    "originality": "./originality.mjs"
+  },
+  "files": [
+    "originality.mjs",
+    "stockColours.json",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/originality.test.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

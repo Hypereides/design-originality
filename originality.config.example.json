@@ -1,0 +1,16 @@
+{
+  "theme": ["src/theme/palette.ts", "src/styles/tokens.css"],
+  "kept": {
+    "palette.text": { "hex": "#111827", "why": "picked on purpose after comparing three greys" }
+  },
+  "include": ["src", "app"],
+  "exclude": ["node_modules", "vendor", "dist", "build", "out", "coverage", "android", "ios", "__tests__", "__mocks__"],
+  "extensions": ["js", "jsx", "ts", "tsx", "html", "css", "md"],
+  "baseline": "originality-baseline.json",
+  "phrases": ["\\bworld[- ]class\\b"],
+  "fonts": ["Fira Sans"],
+  "stockColours": { "Our old brand": { "green": "#2e7d32" } },
+  "ignoreStockSets": [],
+  "tailwindClasses": true,
+  "thresholds": { "stock": 3, "own": 8, "whiteLightness": 88, "ownWhite": 4, "blackLightness": 30, "blackChroma": 10, "ownBlack": 6 }
+}

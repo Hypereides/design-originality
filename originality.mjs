@@ -1,0 +1,690 @@
+#!/usr/bin/env node
+/**
+ * Does it look like everything else?
+ *
+ * Measures what makes an interface read as template- or AI-made. It can't tell
+ * who made something; it measures how close each choice sits to the defaults
+ * that templates and AI tools reach for:
+ *   1. theme colours a glance away from a stock palette (CIEDE2000 distance);
+ *   2. colours typed into the code instead of the theme, and stock Tailwind colour classes;
+ *   3. fonts from the overused list;
+ *   4. stock marketing phrases and em dashes in what people read;
+ *   5. sameness: one corner radius everywhere, gradients;
+ *   6. icons imported from stock icon sets.
+ *
+ * It ratchets: --write-baseline saves today's findings and --check fails only
+ * when a change adds a new one. A new or changed theme colour must be at least
+ * the "own" distance from every stock colour.
+ *
+ *   originality --colours "#B4412C, rgb(232 197 71)"   judge colours
+ *   originality                                        report on the project in this folder
+ *   originality --root ../app --markdown report.md
+ *   originality --write-baseline                       after fixing findings
+ *   originality --check                                in CI: fail on anything new
+ */
+import { readFileSync, readdirSync, lstatSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
+import { join, relative, dirname, extname, resolve, basename, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+
+// ---------------------------------------------------------------- settings
+export const DEFAULTS = {
+  // What to scan, relative to the project root.
+  include: ['.'],
+  // Folder names skipped wherever they are. Hidden folders are always skipped.
+  exclude: ['node_modules', 'vendor', 'dist', 'build', 'out', 'coverage', 'android', 'ios', '__tests__', '__mocks__'],
+  // Markdown is left out: in most projects it's notes for developers, not what
+  // people read. Add "md" and "mdx" where the copy lives in Markdown (blogs, docs sites).
+  extensions: ['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'vue', 'svelte', 'astro', 'html', 'htm', 'css', 'scss', 'sass', 'less'],
+  // Files or folders that define the theme. Their colours are judged one by one;
+  // a colour anywhere else counts as typed in.
+  theme: [],
+  // Theme colours kept on purpose although they sit near a stock one, by token
+  // name: { "palette.ink": "#111827" } or { "palette.ink": { "hex": "#111827", "why": "..." } }.
+  // Kept by hex, so changing one gets it judged again.
+  kept: {},
+  baseline: 'originality-baseline.json',
+  phrases: [], // more stock phrases, as regular expressions
+  fonts: [], // more overused font families
+  stockColours: {}, // more stock sets: { "Set name": { "name": "#hex" } }
+  ignoreStockSets: [],
+  tailwindClasses: true,
+  thresholds: {
+    // Below `stock` a colour is the stock one; below `own` it is a near copy.
+    stock: 3,
+    own: 8,
+    // Whites can't be owned: every colour lighter than L* 88 is within ΔE 6 of a
+    // stock white (Tailwind's 50 to 200 shades cover them all). For a near-white
+    // the bar is "not a stock white".
+    whiteLightness: 88,
+    ownWhite: 4,
+    // Near-blacks have the same problem: every neutral dark is within ΔE 5 of a
+    // stock dark, and past ΔE 6 the tint needed starts to show.
+    blackLightness: 30,
+    blackChroma: 10,
+    ownBlack: 6,
+  },
+};
+
+export function loadConfig(root = process.cwd(), file) {
+  const path = file ? resolve(file) : join(root, 'originality.config.json');
+  if (file && !existsSync(path)) throw new Error(`no config at ${path}`);
+  const own = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
+  return { ...DEFAULTS, ...own, thresholds: { ...DEFAULTS.thresholds, ...own.thresholds } };
+}
+
+// ---------------------------------------------------------------- colour maths
+const NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?(%|deg|grad|rad|turn)?$/i;
+const clamp = (x) => Math.min(1, Math.max(0, x));
+/** A number, with a percentage read as a share of `full`. */
+const amount = (part, full) => (part.endsWith('%') ? (parseFloat(part) / 100) * full : parseFloat(part));
+const hue = (part) => {
+  const n = parseFloat(part);
+  const deg = part.endsWith('turn') ? n * 360 : part.endsWith('grad') ? n * 0.9 : part.endsWith('rad') ? (n * 180) / Math.PI : n;
+  return ((deg % 360) + 360) % 360;
+};
+
+function hslToRgb(h, s, l) {
+  const f = (n) => {
+    const k = (n + h / 30) % 12;
+    return l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+  };
+  return [f(0), f(8), f(4)];
+}
+
+/** OKLab to gamma-encoded sRGB. Colours outside sRGB come back past 0 or 1 and are clipped by the caller. */
+function oklabToRgb(L, a, b) {
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  return [
+    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
+  ].map((c) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055));
+}
+
+/** A CSS colour (hex, rgb, hsl, oklch, oklab) as { hex, alpha }, or null. Named colours and var() aren't read. */
+export function parseColour(value) {
+  const text = String(value).trim().toLowerCase();
+  const hex = text.match(/^#([0-9a-f]{3,8})$/);
+  if (hex) {
+    const h = hex[1];
+    if (h.length === 3 || h.length === 4) {
+      const full = h.split('').map((c) => c + c).join('');
+      return { hex: `#${full.slice(0, 6)}`, alpha: h.length === 4 ? parseInt(full.slice(6), 16) / 255 : 1 };
+    }
+    if (h.length === 6 || h.length === 8) return { hex: `#${h.slice(0, 6)}`, alpha: h.length === 8 ? parseInt(h.slice(6), 16) / 255 : 1 };
+    return null;
+  }
+  const fn = text.match(/^(rgba?|hsla?|oklch|oklab)\(([^()]*)\)$/);
+  if (!fn) return null;
+  const parts = fn[2].split(/[\s,/]+/).filter(Boolean).map((p) => (p === 'none' ? '0' : p));
+  if (parts.length < 3 || parts.length > 4 || parts.some((p) => !NUMBER.test(p))) return null;
+  const [x, y, z] = parts;
+  let rgb;
+  if (fn[1].startsWith('rgb')) rgb = [x, y, z].map((p) => amount(p, 255) / 255);
+  else if (fn[1].startsWith('hsl')) rgb = hslToRgb(hue(x), amount(y, 100) / 100, amount(z, 100) / 100);
+  else if (fn[1] === 'oklch') {
+    const chroma = amount(y, 0.4), angle = (hue(z) * Math.PI) / 180;
+    rgb = oklabToRgb(amount(x, 1), chroma * Math.cos(angle), chroma * Math.sin(angle));
+  } else rgb = oklabToRgb(amount(x, 1), amount(y, 0.4), amount(z, 0.4));
+  return {
+    hex: `#${rgb.map((c) => Math.round(clamp(c) * 255).toString(16).padStart(2, '0')).join('')}`,
+    alpha: parts[3] ? clamp(amount(parts[3], 1)) : 1,
+  };
+}
+
+export const toHex = (value) => parseColour(value)?.hex ?? null;
+
+/** CIE L*a*b* (D65) of a #rrggbb colour. */
+export function toLab(hex) {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map((c) => (c > 0.04045 ? ((c + 0.055) / 1.055) ** 2.4 : c / 12.92));
+  // Full-precision sRGB matrix: its rows add up to the D65 white, so greys have no tint.
+  const x = (r * 0.4124564 + g * 0.3575761 + b * 0.1804375) / 0.95047;
+  const y = r * 0.2126729 + g * 0.7151522 + b * 0.072175;
+  const z = (r * 0.0193339 + g * 0.119192 + b * 0.9503041) / 1.08883;
+  const f = (t) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+  return [116 * f(y) - 16, 500 * (f(x) - f(y)), 200 * (f(y) - f(z))];
+}
+
+const rad = (d) => (d * Math.PI) / 180;
+/** CIEDE2000 between two Lab colours: how different they look. About 2 is barely visible. */
+export function deltaE2000([L1, a1, b1], [L2, a2, b2]) {
+  const Cm = (Math.hypot(a1, b1) + Math.hypot(a2, b2)) / 2;
+  const G = 0.5 * (1 - Math.sqrt(Cm ** 7 / (Cm ** 7 + 25 ** 7)));
+  const a1p = a1 * (1 + G), a2p = a2 * (1 + G);
+  const C1 = Math.hypot(a1p, b1), C2 = Math.hypot(a2p, b2);
+  const h1 = ((Math.atan2(b1, a1p) * 180) / Math.PI + 360) % 360, h2 = ((Math.atan2(b2, a2p) * 180) / Math.PI + 360) % 360;
+  const dL = L2 - L1, dC = C2 - C1;
+  let dh = 0;
+  if (C1 * C2 !== 0) dh = Math.abs(h2 - h1) <= 180 ? h2 - h1 : h2 > h1 ? h2 - h1 - 360 : h2 - h1 + 360;
+  const dH = 2 * Math.sqrt(C1 * C2) * Math.sin(rad(dh / 2));
+  const Lm = (L1 + L2) / 2, Cmp = (C1 + C2) / 2;
+  let hm = h1 + h2;
+  if (C1 * C2 !== 0) hm = Math.abs(h1 - h2) <= 180 ? (h1 + h2) / 2 : h1 + h2 < 360 ? (h1 + h2 + 360) / 2 : (h1 + h2 - 360) / 2;
+  const T = 1 - 0.17 * Math.cos(rad(hm - 30)) + 0.24 * Math.cos(rad(2 * hm)) + 0.32 * Math.cos(rad(3 * hm + 6)) - 0.2 * Math.cos(rad(4 * hm - 63));
+  const SL = 1 + (0.015 * (Lm - 50) ** 2) / Math.sqrt(20 + (Lm - 50) ** 2), SC = 1 + 0.045 * Cmp, SH = 1 + 0.015 * Cmp * T;
+  const RT = -2 * Math.sqrt(Cmp ** 7 / (Cmp ** 7 + 25 ** 7)) * Math.sin(rad(60 * Math.exp(-(((hm - 275) / 25) ** 2))));
+  return Math.sqrt((dL / SL) ** 2 + (dC / SC) ** 2 + (dH / SH) ** 2 + RT * (dC / SC) * (dH / SH));
+}
+
+export const deltaE = (a, b) => deltaE2000(toLab(toHex(a)), toLab(toHex(b)));
+
+const stockCache = new WeakMap();
+/** Every stock colour, with its Lab worked out once per config. */
+export function stockColours(config = DEFAULTS) {
+  if (stockCache.has(config)) return stockCache.get(config);
+  const { sets } = JSON.parse(readFileSync(join(HERE, 'stockColours.json'), 'utf8'));
+  const list = Object.entries({ ...sets, ...config.stockColours })
+    .filter(([set]) => !config.ignoreStockSets.includes(set))
+    .flatMap(([set, colours]) => Object.entries(colours).map(([name, value]) => {
+      const hex = toHex(value);
+      if (!hex) throw new Error(`stock colour "${set} ${name}" is not a colour: ${value}`);
+      return { set, name, hex, lab: toLab(hex) };
+    }));
+  stockCache.set(config, list);
+  return list;
+}
+
+/** The ΔE a colour needs from every stock colour to count as its own. */
+export function ownDistance(colour, t = DEFAULTS.thresholds) {
+  const [L, a, b] = Array.isArray(colour) ? colour : toLab(toHex(colour));
+  if (L >= t.whiteLightness) return t.ownWhite;
+  if (L <= t.blackLightness && Math.hypot(a, b) <= t.blackChroma) return t.ownBlack;
+  return t.own;
+}
+
+/** The closest stock colour, and whether this one is stock, a near copy or its own. */
+export function judgeColour(value, config = DEFAULTS) {
+  const hex = toHex(value);
+  if (!hex) return null;
+  const lab = toLab(hex);
+  let best = null;
+  for (const stock of stockColours(config)) {
+    const distance = deltaE2000(lab, stock.lab);
+    if (!best || distance < best.distance) best = { ...stock, distance };
+  }
+  const t = config.thresholds;
+  const needs = ownDistance(lab, t);
+  const verdict = best.distance >= needs ? 'own' : best.distance < Math.min(t.stock, needs) ? 'stock' : 'near';
+  // Rounded down, so a near copy never shows the distance it would need.
+  return { value: String(value), hex, nearest: `${best.set} ${best.name} ${best.hex}`, distance: Math.floor(best.distance * 10) / 10, needs, verdict };
+}
+
+const keptHex = (config, name) => {
+  const kept = config.kept[name];
+  const value = typeof kept === 'string' ? kept : kept?.hex;
+  return value ? toHex(value) : null;
+};
+
+// ---------------------------------------------------------------- the source
+const KINDS = {
+  script: ['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'vue', 'svelte', 'astro'],
+  markup: ['html', 'htm'],
+  style: ['css', 'scss', 'sass', 'less', 'pcss'],
+  prose: ['md', 'mdx'],
+};
+const kindOf = (path) => {
+  const ext = extname(path).slice(1).toLowerCase();
+  return Object.keys(KINDS).find((kind) => KINDS[kind].includes(ext)) ?? 'other';
+};
+// Tests, stories and built files aren't what people see.
+const NOT_SOURCE = /\.(?:test|spec|stories)\.[^.]+$|\.min\.[^.]+$|\.d\.ts$/;
+
+function collect(root, entries, config, accept) {
+  const skip = new Set(config.exclude);
+  const out = new Set();
+  const visit = (path, top) => {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat || stat.isSymbolicLink()) return;
+    const name = basename(path);
+    if (stat.isDirectory()) {
+      if (!top && (name.startsWith('.') || skip.has(name))) return;
+      for (const child of readdirSync(path)) visit(join(path, child), false);
+    } else if (top || accept(name)) out.add(path);
+  };
+  for (const entry of entries) visit(resolve(root, entry), true);
+  return [...out].sort();
+}
+
+function sourceFiles(root, config) {
+  const extensions = new Set(config.extensions.map((e) => e.replace(/^\./, '').toLowerCase()));
+  return collect(root, config.include, config, (name) => extensions.has(extname(name).slice(1).toLowerCase()) && !NOT_SOURCE.test(name));
+}
+
+function themeFiles(root, config) {
+  for (const entry of config.theme) if (!existsSync(resolve(root, entry))) throw new Error(`theme entry not found: ${entry}`);
+  return collect(root, config.theme, config, (name) => kindOf(name) !== 'other' || name.endsWith('.json'));
+}
+
+// A colour written in code. Hex needs a valid length and no word or & before it,
+// so "&#123;" and "#12345" aren't colours.
+const COLOUR_SRC = String.raw`#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})\b|\b(?:rgba?|hsla?|oklch|oklab)\([^()'"\x60]*\)`;
+const COLOUR_RE = new RegExp(String.raw`(?<![\w&])(?:${COLOUR_SRC})`, 'g');
+
+/** Theme colours in a script: `name: '#hex'` inside nested objects and lists, named by their path. */
+function scriptTokens(src) {
+  const quoted = `'(?:${COLOUR_SRC})'|"(?:${COLOUR_SRC})"|\`(?:${COLOUR_SRC})\``;
+  const re = new RegExp(String.raw`(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|([\w$]+|'[^'\n]*'|"[^"\n]*")\s*[:=]\s*([{[]|${quoted})|(${quoted})|([{[])|([}\]])`, 'g');
+  const out = [], stack = [], unnamed = new Map();
+  for (const m of src.matchAll(re)) {
+    if (m[1]) continue;
+    if (m[6]) stack.pop();
+    else if (m[5]) stack.push('');
+    else if (m[4]) {
+      // A colour in a list: named by where it sits and its place, palette.chart[2].
+      const at = stack.filter(Boolean).join('.') || 'colour';
+      unnamed.set(at, (unnamed.get(at) || 0) + 1);
+      out.push({ name: `${at}[${unnamed.get(at)}]`, value: m[4].slice(1, -1) });
+    } else {
+      const key = m[2].replace(/^['"]|['"]$/g, '');
+      if (m[3] === '{' || m[3] === '[') stack.push(key);
+      else out.push({ name: [...stack.filter(Boolean), key].join('.'), value: m[3].slice(1, -1) });
+    }
+  }
+  return out;
+}
+
+/** Theme colours in CSS, SCSS or Less: each declaration named by its selectors, `:root --brand`. */
+function styleTokens(src) {
+  const out = [], stack = [];
+  let buffer = '';
+  const declare = () => {
+    const m = buffer.match(/^\s*([$@]?[\w-]+)\s*:\s*([\s\S]+?)\s*$/);
+    buffer = '';
+    if (!m) return;
+    const colours = m[2].match(COLOUR_RE) || [];
+    colours.forEach((value, i) => out.push({ name: [...stack, m[1]].join(' ') + (colours.length > 1 ? ` [${i + 1}]` : ''), value }));
+  };
+  for (const ch of src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')) {
+    if (ch === '{') {
+      stack.push(buffer.trim().replace(/\s+/g, ' '));
+      buffer = '';
+    } else if (ch === '}') {
+      declare();
+      stack.pop();
+    } else if (ch === ';') declare();
+    else buffer += ch;
+  }
+  return out;
+}
+
+/** Theme colours in JSON, including design-token files ({ "brand": { "$value": "#..." } }). */
+function jsonTokens(node, path = [], out = []) {
+  if (typeof node === 'string' && toHex(node)) out.push({ name: path.filter((p) => p !== '$value' && p !== 'value').join('.'), value: node });
+  else if (node && typeof node === 'object') for (const [key, value] of Object.entries(node)) jsonTokens(value, [...path, key], out);
+  return out;
+}
+
+function themeTokens(root, config) {
+  const tokens = {};
+  for (const path of themeFiles(root, config)) {
+    const src = readFileSync(path, 'utf8');
+    const kind = kindOf(path);
+    const found = path.endsWith('.json') ? jsonTokens(JSON.parse(src)) : kind === 'style' ? styleTokens(src) : scriptTokens(src);
+    for (const { name, value } of found) {
+      const judged = judgeColour(value, config);
+      if (judged) tokens[tokens[name] ? `${name} (${relative(root, path).split(sep).join('/')})` : name] = judged;
+    }
+  }
+  return tokens;
+}
+
+// Words people read that stock marketing and AI-written copy reach for. Each is
+// a phrase, not a single word, where the word alone is ordinary ("Unlock" a door).
+export const STOCK_PHRASES = [
+  /\bunlock (?:your|the) (?:potential|full|best|true|ultimate)\b/i, /\bunleash\b/i, /\belevate (?:your|the)\b/i,
+  /\bseamless(?:ly)?\b/i, /\beffortless(?:ly)?\b/i, /\bempower(?:s|ing)?\b/i, /\bembark\b/i, /\byour (?:fitness |health |wellness )?journey\b/i,
+  /\bdive (?:in|into|deeper)\b/i, /\bsupercharge\b/i, /\bgame[- ]chang(?:er|ing)\b/i, /\brevolutioni[sz]e\b/i, /\bharness (?:the|your)\b/i,
+  /\b(?:to|take it to) the next level\b/i, /\bnext-level\b/i, /\bcrush (?:it|your goals)\b/i, /\btransform your\b/i, /\ball-in-one\b/i,
+  /\bcutting[- ]edge\b/i, /\bstate[- ]of[- ]the[- ]art\b/i, /\bleverage\b/i, /\bdelve\b/i, /\bin today's (?:fast-paced|busy|digital|modern) world\b/i,
+  /\blook no further\b/i, /\bwhether you're\b/i, /\bsay goodbye to\b/i, /\bwe've got you covered\b/i, /\bboost your\b/i, /\bmaximi[sz]e your\b/i,
+  /\bunparalleled\b/i, /\brobust\b/i, /\btapestry\b/i, /\ba testament to\b/i, /\bever[- ]evolving\b/i, /\bnavigat(?:e|ing) the complexities\b/i,
+  /\bmeticulous(?:ly)?\b/i, /\bit's worth noting\b/i, /\bplays? a (?:crucial|pivotal|vital) role\b/i, /\bat your fingertips\b/i,
+  /\breimagin(?:e|ed|ing)\b/i, /\bbeautifully (?:designed|crafted|simple)\b/i, /\bblazing(?:ly)? fast\b/i, /\bfrictionless\b/i,
+];
+
+const hasWords = (text) => /[a-z] [a-z]/i.test(text);
+
+/** Text a person reads in a script: string literals and JSX text, comments removed. */
+function scriptText(line) {
+  if (/^\s*(\*|\/\/|\/\*|import\b|export \{)/.test(line)) return [];
+  const code = line.replace(/\/\*.*?\*\//g, '').replace(/(^|[^:])\/\/.*$/, '$1');
+  const strings = [...code.matchAll(/'((?:[^'\\]|\\.){3,})'|"((?:[^"\\]|\\.){3,})"|`((?:[^`\\]|\\.){3,})`/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+  const jsx = [...code.matchAll(/>([^<>{}]*[A-Za-z][^<>{}]*)</g)].map((m) => m[1]);
+  return [...strings, ...jsx].filter(hasWords);
+}
+
+/** Text a person reads in HTML: what's between tags, and the attributes shown or read aloud. */
+function markupText(line) {
+  const attributes = [...line.matchAll(/\b(?:alt|title|placeholder|aria-label|content|label)=["']([^"']+)["']/gi)].map((m) => m[1]);
+  const text = line.replace(/<[^>]*>/g, ' ').replace(/<[^>]*$|^[^<]*>/g, ' ').trim();
+  return [...attributes, text].filter(hasWords);
+}
+
+/** Readable text per line, by kind of file. */
+function readable(kind, src) {
+  const blank = (block) => block.replace(/[^\n]/g, ' ');
+  const lines = (kind === 'markup' ? src.replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, blank) : src).split('\n');
+  let fenced = false;
+  return lines.map((line) => {
+    if (kind === 'script') return scriptText(line);
+    if (kind === 'markup') return markupText(line);
+    if (kind !== 'prose') return [];
+    if (/^\s*(```|~~~)/.test(line)) {
+      fenced = !fenced;
+      return [];
+    }
+    const text = line.replace(/`[^`]*`/g, ' ').replace(/\]\([^)]*\)/g, ']').replace(/<[^>]*>/g, ' ');
+    return !fenced && hasWords(text) ? [text] : [];
+  });
+}
+
+const fontKey = (family) => family.toLowerCase().replace(/[\s_-]/g, '');
+export const OVERUSED_FONTS = ['Inter', 'Roboto', 'Poppins', 'Montserrat', 'Open Sans', 'Lato', 'Nunito', 'Manrope', 'Plus Jakarta Sans',
+  'DM Sans', 'Space Grotesk', 'Outfit', 'Geist', 'Urbanist', 'Sora', 'Barlow', 'Barlow Condensed', 'Oswald', 'Bebas Neue', 'Anton',
+  'Raleway', 'Work Sans', 'Rubik', 'Figtree', 'Lexend', 'Satoshi', 'Instrument Sans'];
+
+const GENERIC_FONT = /^(?:system-ui|system|-apple-system|blinkmacsystemfont|ui-(?:sans-serif|serif|monospace|rounded)|sans-serif|serif|monospace|cursive|fantasy|emoji|math|fangsong|inherit|initial|unset|revert(?:-layer)?)$/i;
+function fontName(raw) {
+  const family = raw.split(',')[0].trim().replace(/^['"`]|['"`]$/g, '').trim();
+  // A family name is a few words; anything longer or with a full stop is copy that matched by accident.
+  if (!family || GENERIC_FONT.test(family) || /^\d|[${}().!?]/.test(family) || family.length > 40 || family.split(/\s+/).length > 5) return null;
+  return family.replace(/[-_ ](?:Regular|Medium|Semi ?Bold|Extra ?Bold|Bold|Light|Extra ?Light|Thin|Black|Heavy|Italic|Variable|VF|\d{3}\w*)+$/i, '').trim() || null;
+}
+
+/** Font families a file asks for: style objects, font constants, CSS, Tailwind config, Google Fonts links, font packages. */
+function fontsIn(src) {
+  const out = [];
+  for (const m of src.matchAll(/fontFamily:\s*(['"`])([^'"`]+)\1/g)) out.push(m[2]);
+  for (const m of src.matchAll(/(?<!\btype\s+)\b[\w$]*(?:FONT|Font|FONT_FAMILY|FontFamily)\s*[:=]\s*['"]([^'"]+)['"]/g)) out.push(m[1]);
+  for (const m of src.matchAll(/(?:font-family|--font-[\w-]+):\s*([^;}\n]+)/g)) out.push(m[1]);
+  // Tailwind 3 config: fontFamily: { sans: ['Inter', ...] }
+  for (const [, block] of src.matchAll(/fontFamily\s*:\s*\{([^}]*)\}/g)) {
+    for (const m of block.matchAll(/[\w$'"-]+\s*:\s*\[\s*['"]([^'"]+)['"]/g)) out.push(m[1]);
+  }
+  for (const m of src.matchAll(/fonts\.googleapis\.com\/css2?\?([^'"\s)>]+)/g)) {
+    for (const [, family] of m[1].matchAll(/family=([^&]+)/g)) {
+      let decoded = family;
+      try { decoded = decodeURIComponent(family); } catch {}
+      for (const one of decoded.split('|')) out.push(one.split(':')[0].replace(/\+/g, ' '));
+    }
+  }
+  for (const [, name] of src.matchAll(/@(?:fontsource(?:-variable)?|expo-google-fonts)\/([a-z0-9-]+)/g)) {
+    if (name !== 'dev') out.push(name.replace(/-/g, ' ').replace(/\b[a-z]/g, (c) => c.toUpperCase()));
+  }
+  for (const [, names] of src.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"]next\/font\/google['"]/g)) {
+    for (const name of names.split(',')) out.push(name.trim().split(/\s+as\s+/)[0].replace(/_/g, ' '));
+  }
+  return out.map(fontName).filter(Boolean);
+}
+
+export const STOCK_ICON_SETS = {
+  Lucide: /['"](?:lucide(?:-react|-vue-next|-svelte|-react-native|-angular)?|@lucide\/[\w-]+)['"/]/,
+  Heroicons: /['"]@heroicons\//,
+  'React Icons': /['"]react-icons\//,
+  'Material Design': /['"](?:@mdi\/|@mui\/icons-material|@material-ui\/icons|material-icons|material-symbols|@material-symbols\/)|fonts\.googleapis\.com\/(?:icon|css2\?family=Material)/,
+  'Expo/RN vector icons': /['"](?:@expo\/vector-icons|react-native-vector-icons)/,
+  'Font Awesome': /['"]@fortawesome\/|font-?awesome/i,
+  Phosphor: /['"](?:@phosphor-icons\/|phosphor-react)/,
+  Tabler: /['"]@tabler\/icons/,
+  Feather: /['"](?:react-feather|feather-icons)['"/]/,
+  'Radix icons': /['"]@radix-ui\/react-icons['"]/,
+  'Bootstrap Icons': /bootstrap-icons/,
+  Ionicons: /['"]ionicons/,
+};
+
+const GRADIENT = /<(?:[Ll]inear|[Rr]adial)Gradient\b|\b(?:linear|radial|conic)-gradient\(|\bbg-(?:gradient-to|linear-to|linear|radial|conic)(?:-[a-z0-9]+)*\b/g;
+// Corner radii as written: style objects, CSS, and sized Tailwind classes (a bare
+// "rounded" is too often an ordinary word to count).
+const RADIUS = /borderRadius:\s*(\d+(?:\.\d+)?)|border-radius:\s*([\d.]+(?:px|rem|em|%)?)|\b(rounded(?:-[trblse]{1,2})?-(?:none|xs|sm|md|lg|xl|2xl|3xl|4xl|full))(?![\w-])/g;
+
+/** Tailwind classes that use a default palette colour, like bg-slate-900. Built from the Tailwind sets in stockColours.json. */
+function tailwindClassPattern(config) {
+  const hues = [...new Set(stockColours(config).filter((s) => s.set.startsWith('Tailwind')).map((s) => s.name.match(/^([a-z]+)-\d+$/)?.[1]).filter(Boolean))];
+  if (!hues.length) return null;
+  const utilities = 'bg|text|border(?:-[trblxyse])?|from|via|to|ring|ring-offset|fill|stroke|outline|decoration|divide|placeholder|accent|caret|shadow|inset-shadow|inset-ring';
+  return new RegExp(String.raw`\b(?:${utilities})-(?:${hues.join('|')})-(?:50|[1-9]00|950)\b`, 'g');
+}
+
+const byCount = (a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0]));
+
+export function scan(root = process.cwd(), config = loadConfig(root)) {
+  root = resolve(root);
+  const themes = new Set(themeFiles(root, config));
+  const phrases = [...STOCK_PHRASES, ...config.phrases.map((p) => new RegExp(p, 'i'))];
+  const overused = new Set([...OVERUSED_FONTS, ...config.fonts].map(fontKey));
+  const tailwind = config.tailwindClasses ? tailwindClassPattern(config) : null;
+  const stockHex = new Map();
+  const isStock = (hex) => {
+    if (!stockHex.has(hex)) stockHex.set(hex, judgeColour(hex, config).verdict === 'stock');
+    return stockHex.get(hex);
+  };
+  const literalCounts = new Map(), radius = new Map(), fonts = new Map(), icons = new Map(), found = [];
+  let literals = 0, literalFiles = 0, stockLiterals = 0, tailwindClasses = 0, gradients = 0, emDashes = 0;
+  for (const path of sourceFiles(root, config)) {
+    const kind = kindOf(path);
+    if (kind === 'other') continue;
+    const rel = relative(root, path).split(sep).join('/');
+    const src = readFileSync(path, 'utf8');
+    readable(kind, src).forEach((texts, index) => {
+      for (const text of texts) {
+        emDashes += (text.match(/—/g) || []).length;
+        for (const phrase of phrases) {
+          const hit = text.match(phrase);
+          if (hit) found.push({ file: rel, line: index + 1, phrase: hit[0].toLowerCase(), text: text.trim().slice(0, 120) });
+        }
+      }
+    });
+    if (kind === 'prose') continue; // the rest is about the interface, not docs about it
+    // The theme files are the theme itself, not colours typed in.
+    if (!themes.has(path)) {
+      const colours = src.match(COLOUR_RE) || [];
+      if (colours.length) literalFiles += 1;
+      literals += colours.length;
+      for (const value of colours) {
+        const key = value.toLowerCase().replace(/\s+/g, ' ');
+        literalCounts.set(key, (literalCounts.get(key) || 0) + 1);
+        // Translucent colours (shadows, scrims) and pure black and white are
+        // everyone's: counted, not judged.
+        const colour = parseColour(value);
+        if (colour && colour.alpha === 1 && !/^#(?:000000|ffffff)$/.test(colour.hex) && isStock(colour.hex)) stockLiterals += 1;
+      }
+    }
+    if (tailwind) tailwindClasses += (src.match(tailwind) || []).length;
+    gradients += (src.match(GRADIENT) || []).length;
+    for (const m of src.matchAll(RADIUS)) {
+      const value = m[1] ?? m[2] ?? m[3];
+      radius.set(value, (radius.get(value) || 0) + 1);
+    }
+    for (const family of new Set(fontsIn(src))) {
+      const entry = fonts.get(fontKey(family)) ?? { family, overused: overused.has(fontKey(family)), files: 0 };
+      entry.files += 1;
+      fonts.set(fontKey(family), entry);
+    }
+    for (const [set, pattern] of Object.entries(STOCK_ICON_SETS)) if (pattern.test(src)) icons.set(set, (icons.get(set) || 0) + 1);
+  }
+  const radii = [...radius.entries()].sort(byCount);
+  const radiusTotal = radii.reduce((sum, [, n]) => sum + n, 0);
+  return {
+    tokens: themeTokens(root, config),
+    colours: {
+      literals, files: literalFiles, distinct: literalCounts.size, stockLiterals, tailwindClasses,
+      top: [...literalCounts.entries()].sort(byCount).slice(0, 10).map(([value, count]) => ({ value, count })),
+    },
+    fonts: [...fonts.values()].sort((a, b) => a.family.localeCompare(b.family)),
+    emDashes,
+    phrases: found,
+    shape: { radiusTop: radii.slice(0, 5).map(([value, count]) => ({ value, share: Math.round((count / radiusTotal) * 100) })), gradients },
+    icons: [...icons.entries()].sort(byCount).map(([set, files]) => ({ set, files })),
+  };
+}
+
+/** What a change made worse than the saved baseline. Each entry fails --check. */
+export function regressions(now, baseline, config = DEFAULTS) {
+  const out = [];
+  for (const [name, token] of Object.entries(now.tokens)) {
+    if (baseline.tokens?.[name]?.hex === token.hex) continue; // unchanged: listed in the report, not a new failure
+    if (keptHex(config, name) === token.hex) continue; // kept on purpose, listed in the report
+    if (token.verdict !== 'own') out.push(`theme colour ${name} ${token.hex} is ΔE ${token.distance} from ${token.nearest}; a new theme colour needs ${token.needs}+`);
+  }
+  const rose = (what, before = 0, after = 0, hint = '') => {
+    if (after > before) out.push(`${what} went up: ${before} → ${after}${hint}`);
+  };
+  rose('colours typed outside the theme', baseline.colours.literals, now.colours.literals, ' (use the theme)');
+  rose('typed-in stock colours', baseline.colours.stockLiterals, now.colours.stockLiterals);
+  rose('stock Tailwind colour classes', baseline.colours.tailwindClasses, now.colours.tailwindClasses);
+  const known = new Map();
+  for (const p of baseline.phrases) known.set(`${p.file}|${p.phrase}`, (known.get(`${p.file}|${p.phrase}`) || 0) + 1);
+  for (const p of now.phrases) {
+    const key = `${p.file}|${p.phrase}`;
+    if (known.get(key) > 0) known.set(key, known.get(key) - 1);
+    else out.push(`stock phrase "${p.phrase}" at ${p.file}:${p.line}: ${p.text}`);
+  }
+  const knownFonts = new Set(baseline.fonts.filter((f) => f.overused).map((f) => fontKey(f.family)));
+  for (const f of now.fonts) if (f.overused && !knownFonts.has(fontKey(f.family))) out.push(`overused font added: ${f.family}`);
+  rose('gradients', baseline.shape.gradients, now.shape.gradients);
+  rose('em dashes in what people read', baseline.emDashes, now.emDashes, ' (a stock tell of machine-written copy)');
+  return out;
+}
+
+export function markdown(now, config = DEFAULTS) {
+  const t = config.thresholds;
+  const lines = ['# Does it look like everything else?', '',
+    `A colour under ΔE ${t.stock} from a stock colour is the stock one; under ΔE ${t.own} a near copy (ΔE ${t.ownWhite} for near-whites and ${t.ownBlack} for near-blacks, which can't be owned).`,
+    '', '## Theme colours', ''];
+  const tokens = Object.entries(now.tokens);
+  if (!tokens.length) lines.push('No theme files set. Add `"theme": ["path/to/theme"]` to originality.config.json to judge them one by one.');
+  else {
+    lines.push('| Token | Colour | Nearest stock colour | ΔE | Verdict |', '|---|---|---|---|---|');
+    for (const [name, c] of tokens) {
+      const kept = keptHex(config, name) === c.hex ? ' (kept on purpose)' : '';
+      lines.push(`| ${name} | \`${c.hex}\` | ${c.nearest} | ${c.distance} | ${c.verdict}${kept} |`);
+    }
+  }
+  const c = now.colours;
+  lines.push('', '## Colours typed outside the theme', '',
+    `${c.literals} in ${c.files} files (${c.distinct} different); ${c.stockLiterals} of them are stock colours.` +
+      (c.top.length ? ` Most used: ${c.top.map((v) => `\`${v.value}\` ×${v.count}`).join(', ')}.` : ''));
+  if (config.tailwindClasses) lines.push('', `Tailwind classes using a default palette colour (like \`bg-slate-900\`): ${c.tailwindClasses}.`);
+  lines.push('', '## Fonts', '', ...(now.fonts.length ? now.fonts.map((f) => `- ${f.family}${f.overused ? ' (on the overused list)' : ''}`) : ['None found.']));
+  lines.push('', '## Words', '', `Em dashes in what people read: ${now.emDashes}.`);
+  lines.push('', `## Stock phrases (${now.phrases.length})`, '',
+    ...(now.phrases.length ? now.phrases.map((p) => `- "${p.phrase}" · ${p.file}:${p.line}: ${p.text}`) : ['None.']));
+  const radii = now.shape.radiusTop.map((r) => `${r.value} (${r.share}%)`).join(', ') || 'none found';
+  lines.push('', '## Sameness', '', `Corner radius, most used: ${radii}. Gradients: ${now.shape.gradients}.`);
+  lines.push('', '## Icons', '', now.icons.length
+    ? `Imported from stock icon sets: ${now.icons.map((i) => `${i.set} in ${i.files} file${i.files === 1 ? '' : 's'}`).join(', ')}.`
+    : 'No stock icon set imports found.');
+  return lines.join('\n') + '\n';
+}
+
+// ---------------------------------------------------------------- command line
+const HELP = `Does it look like everything else?
+
+  originality --colours "#B4412C, rgb(232 197 71)"   judge colours against the stock palettes
+  originality                                        report on the project in this folder
+  originality --markdown report.md                   write the report to a file
+  originality --json                                 the report as JSON
+  originality --write-baseline                       save today's findings as the baseline
+  originality --check                                fail (exit 1) on anything new since the baseline
+
+  --root <dir>      the project to scan (default: this folder)
+  --config <file>   settings (default: <root>/originality.config.json)
+`;
+
+/** Splits "a, rgb(1 2 3) #fff" on commas and spaces outside brackets. */
+function splitColours(text) {
+  const out = [];
+  let depth = 0, current = '';
+  for (const ch of text) {
+    if (ch === '(') depth += 1;
+    else if (ch === ')') depth -= 1;
+    if (depth === 0 && /[\s,]/.test(ch)) {
+      if (current) out.push(current);
+      current = '';
+    } else current += ch;
+  }
+  if (current) out.push(current);
+  return out;
+}
+
+function main(args) {
+  const valued = ['--root', '--config', '--colours', '--colors', '--markdown'];
+  const flags = ['--write-baseline', '--check', '--json', '--help', '-h'];
+  for (let i = 0; i < args.length; i += 1) {
+    if (valued.includes(args[i])) {
+      if (args[i + 1] === undefined) {
+        process.stderr.write(`${args[i]} needs a value\n\n${HELP}`);
+        return 2;
+      }
+      i += 1;
+    } else if (!flags.includes(args[i])) {
+      process.stderr.write(`unknown option: ${args[i]}\n\n${HELP}`);
+      return 2;
+    }
+  }
+  const value = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
+  if (args.includes('--help') || args.includes('-h')) {
+    process.stdout.write(HELP);
+    return 0;
+  }
+  const root = resolve(value('--root') ?? process.cwd());
+  const config = loadConfig(root, value('--config'));
+
+  const colours = value('--colours') ?? value('--colors');
+  if (colours !== undefined) {
+    let unreadable = 0;
+    for (const colour of splitColours(colours)) {
+      const j = judgeColour(colour, config);
+      if (!j) {
+        unreadable += 1;
+        console.log(`${colour}  not a colour this reads (hex, rgb, hsl, oklch, oklab)`);
+        continue;
+      }
+      const label = colour.startsWith('#') ? j.hex : `${colour} = ${j.hex}`;
+      const needs = j.verdict === 'own' ? '' : `  (own needs ${j.needs}+)`;
+      console.log(`${label}  ${j.verdict.padEnd(5)}  ΔE ${String(j.distance).padStart(4)} from ${j.nearest}${needs}`);
+    }
+    return unreadable ? 1 : 0;
+  }
+
+  const now = scan(root, config);
+  const baselinePath = resolve(root, config.baseline);
+  if (args.includes('--write-baseline')) {
+    writeFileSync(baselinePath, JSON.stringify(now, null, 1) + '\n');
+    console.log(`Baseline written: ${relative(process.cwd(), baselinePath) || baselinePath}`);
+  }
+  const report = value('--markdown');
+  if (report) writeFileSync(report, markdown(now, config));
+  if (args.includes('--check')) {
+    if (!existsSync(baselinePath)) {
+      process.stderr.write(`No baseline at ${baselinePath}. Run with --write-baseline first.\n`);
+      return 2;
+    }
+    const found = regressions(now, JSON.parse(readFileSync(baselinePath, 'utf8')), config);
+    if (!found.length) {
+      console.log('No new findings since the baseline.');
+      return 0;
+    }
+    console.log(`New since the baseline (${found.length}):`);
+    for (const line of found) console.log(`  ${line}`);
+    return 1;
+  }
+  if (args.includes('--json')) console.log(JSON.stringify(now, null, 1));
+  else if (!report && !args.includes('--write-baseline')) process.stdout.write(markdown(now, config));
+  return 0;
+}
+
+const invoked = process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+if (invoked) {
+  try {
+    process.exitCode = main(process.argv.slice(2));
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 2;
+  }
+}

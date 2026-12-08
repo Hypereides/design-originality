@@ -1,0 +1,8 @@
+/* Kept apart from the script theme so both kinds are read. */
+:root {
+  --page: #fafaf9;
+  --brand: oklch(62.3% 0.214 259.815);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --page: #0c0a09; }
+}
