@@ -67,6 +67,18 @@ test('judges stock, near and own colours', () => {
   assert.equal(judgeColour('bleu'), null);
 });
 
+test("a big kit's every shade counts only when copied", () => {
+  // Radix bronze-8: one of its 700 shades, not a main colour.
+  const copy = judgeColour('#c2a499');
+  assert.equal(copy.verdict, 'stock');
+  assert.match(copy.nearest, /^Radix Colors bronze-8 /);
+  // ΔE 1.7 from it, far from every main colour: its own.
+  assert.equal(judgeColour('#c9a99d').verdict, 'own');
+  assert.match(judgeColour('tomato').nearest, /^CSS named colours tomato/);
+  // Main colours still catch near copies: Radix blue-9 is #0090ff.
+  assert.equal(judgeColour('#0a8cf5').verdict, 'stock');
+});
+
 test('whites and neutral darks have their own bar', () => {
   assert.equal(ownDistance('#ffffff'), 4);
   assert.equal(ownDistance('#0c130f'), 6);
@@ -91,10 +103,10 @@ test('scans the sample project', () => {
   // #ef4444 in Home.tsx; in site.css #000, #fff, a translucent shadow, tomato,
   // black and white by name and a bare HSL custom property. The theme files, the
   // test file and the vendor folder don't count, and black, white and translucent
-  // colours are counted but not judged: everyone's. Stock: #ef4444 and the HSL one.
+  // colours are counted but not judged: everyone's. Stock: #ef4444, tomato and the HSL one.
   assert.equal(now.colours.literals, 8);
   assert.equal(now.colours.files, 2);
-  assert.equal(now.colours.stockLiterals, 2);
+  assert.equal(now.colours.stockLiterals, 3);
   assert.equal(now.colours.tailwindClasses, 1);
 
   // Fraunces twice (site.css and the NUMBER_FONT constant); Poppins from the Tailwind config.

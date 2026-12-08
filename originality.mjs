@@ -58,6 +58,9 @@ export const DEFAULTS = {
     // Below `stock` a colour is the stock one; below `own` it is a near copy.
     stock: 3,
     own: 8,
+    // The big kits' every shade (the "copies" in stockColours.json) only count
+    // when a colour is copied: closer than this.
+    copy: 1,
     // Whites can't be owned: every colour lighter than L* 88 is within ΔE 6 of a
     // stock white (Tailwind's 50 to 200 shades cover them all). For a near-white
     // the bar is "not a stock white".
@@ -209,17 +212,21 @@ export function deltaE2000([L1, a1, b1], [L2, a2, b2]) {
 export const deltaE = (a, b) => deltaE2000(toLab(toHex(a)), toLab(toHex(b)));
 
 const stockCache = new WeakMap();
-/** Every stock colour, with its Lab worked out once per config. */
+/**
+ * Every stock colour, with its Lab worked out once per config. `copy` marks the
+ * big kits' every shade, which only count when a colour is copied exactly.
+ */
 export function stockColours(config = DEFAULTS) {
   if (stockCache.has(config)) return stockCache.get(config);
-  const { sets } = JSON.parse(readFileSync(join(HERE, 'stockColours.json'), 'utf8'));
-  const list = Object.entries({ ...sets, ...config.stockColours })
+  const { sets, copies = {} } = JSON.parse(readFileSync(join(HERE, 'stockColours.json'), 'utf8'));
+  const read = (group, copy) => Object.entries(group)
     .filter(([set]) => !config.ignoreStockSets.includes(set))
     .flatMap(([set, colours]) => Object.entries(colours).map(([name, value]) => {
       const hex = toHex(value);
       if (!hex) throw new Error(`stock colour "${set} ${name}" is not a colour: ${value}`);
-      return { set, name, hex, lab: toLab(hex) };
+      return { set, name, hex, lab: toLab(hex), copy };
     }));
+  const list = [...read({ ...sets, ...config.stockColours }, false), ...read(copies, true)];
   stockCache.set(config, list);
   return list;
 }
@@ -237,14 +244,17 @@ export function judgeColour(value, config = DEFAULTS) {
   const hex = toHex(value);
   if (!hex) return null;
   const lab = toLab(hex);
-  let best = null;
+  let main = null, copied = null;
   for (const stock of stockColours(config)) {
     const distance = deltaE2000(lab, stock.lab);
-    if (!best || distance < best.distance) best = { ...stock, distance };
+    if (stock.copy) {
+      if (!copied || distance < copied.distance) copied = { ...stock, distance };
+    } else if (!main || distance < main.distance) main = { ...stock, distance };
   }
   const t = config.thresholds;
   const needs = ownDistance(lab, t);
-  const verdict = best.distance >= needs ? 'own' : best.distance < Math.min(t.stock, needs) ? 'stock' : 'near';
+  let best = main, verdict = main.distance >= needs ? 'own' : main.distance < Math.min(t.stock, needs) ? 'stock' : 'near';
+  if (verdict !== 'stock' && copied?.distance < t.copy) [best, verdict] = [copied, 'stock'];
   // Rounded down, so a near copy never shows the distance it would need.
   return { value: String(value), hex, nearest: `${best.set} ${best.name} ${best.hex}`, distance: Math.floor(best.distance * 10) / 10, needs, verdict };
 }
@@ -334,7 +344,9 @@ function coloursIn(src) {
 
 /** Theme colours in a script: `name: '#hex'` inside nested objects and lists, named by their path. */
 function scriptTokens(src) {
-  const colour = `${COLOUR_SRC}|${NAMED_SRC}`;
+  const colour = `${COLOUR_SRC}|${NAMED_SRC}|${BARE_HSL}`;
+  const bare = new RegExp(`^${BARE_HSL}$`);
+  const value = (quoted) => (bare.test(quoted.slice(1, -1)) ? `hsl(${quoted.slice(1, -1)})` : quoted.slice(1, -1));
   const quoted = `'(?:${colour})'|"(?:${colour})"|\`(?:${colour})\``;
   const re = new RegExp(String.raw`(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|([\w$]+|'[^'\n]*'|"[^"\n]*")\s*[:=]\s*([{[]|${quoted})|(${quoted})|([{[])|([}\]])`, 'g');
   const out = [], stack = [], unnamed = new Map();
@@ -346,11 +358,11 @@ function scriptTokens(src) {
       // A colour in a list: named by where it sits and its place, palette.chart[2].
       const at = stack.filter(Boolean).join('.') || 'colour';
       unnamed.set(at, (unnamed.get(at) || 0) + 1);
-      out.push({ name: `${at}[${unnamed.get(at)}]`, value: m[4].slice(1, -1) });
+      out.push({ name: `${at}[${unnamed.get(at)}]`, value: value(m[4]) });
     } else {
       const key = m[2].replace(/^['"]|['"]$/g, '');
       if (m[3] === '{' || m[3] === '[') stack.push(key);
-      else out.push({ name: [...stack.filter(Boolean), key].join('.'), value: m[3].slice(1, -1) });
+      else out.push({ name: [...stack.filter(Boolean), key].join('.'), value: value(m[3]) });
     }
   }
   return out;
@@ -387,16 +399,21 @@ function jsonTokens(node, path = [], out = []) {
   return out;
 }
 
+/** The colours a theme file defines, named by where they sit: { name, value }[]. */
+export function readTokens(path) {
+  const src = readFileSync(path, 'utf8');
+  if (path.endsWith('.json')) return jsonTokens(JSON.parse(src));
+  return kindOf(path) === 'style' ? styleTokens(src) : scriptTokens(src);
+}
+
 function themeTokens(root, config, theme) {
   const tokens = {};
   // Found automatically: the theme files, then the custom properties of every style file.
   const styles = theme.auto ? sourceFiles(root, config).filter((path) => kindOf(path) === 'style' && !theme.files.includes(path)) : [];
   for (const path of [...theme.files, ...styles]) {
-    const src = readFileSync(path, 'utf8');
-    const kind = kindOf(path);
     let found;
     try {
-      found = path.endsWith('.json') ? jsonTokens(JSON.parse(src)) : kind === 'style' ? styleTokens(src) : scriptTokens(src);
+      found = readTokens(path);
     } catch (error) {
       if (theme.auto) continue; // a JSON file named like a theme that isn't one
       throw error;
@@ -742,8 +759,12 @@ export function markdown(now, config = DEFAULTS) {
   if (!tokens.length) lines.push('No theme colours found.');
   else {
     const distinct = [...new Map(tokens.map(([, c]) => [c.hex, c])).values()];
-    const share = (verdict) => `${Math.round((100 * distinct.filter((c) => c.verdict === verdict).length) / distinct.length)}%`;
-    lines.push(`${distinct.length} different colours: ${share('stock')} stock, ${share('near')} near copies, ${share('own')} own.`, '');
+    const share = (list, verdict) => `${Math.round((100 * list.filter((c) => c.verdict === verdict).length) / list.length)}%`;
+    const shares = (list) => `${share(list, 'stock')} stock, ${share(list, 'near')} near copies, ${share(list, 'own')} own`;
+    // Greys, whites and blacks can hardly be anyone's own, so the shares without them say more.
+    const colourful = distinct.filter((c) => Math.hypot(...toLab(c.hex).slice(1)) > t.blackChroma);
+    const without = colourful.length && colourful.length < distinct.length ? ` Without greys, whites and blacks (${colourful.length}): ${shares(colourful)}.` : '';
+    lines.push(`${distinct.length} different colours: ${shares(distinct)}.${without}`, '');
     lines.push('| Token | Colour | Nearest stock colour | ΔE | Verdict |', '|---|---|---|---|---|');
     for (const [name, c] of tokens) {
       const kept = keptHex(config, name) === c.hex ? ' (kept on purpose)' : '';
