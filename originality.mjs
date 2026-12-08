@@ -291,7 +291,7 @@ function collect(root, entries, config, accept) {
     if (stat.isDirectory()) {
       if (!top && (name.startsWith('.') || skip.has(name))) return;
       for (const child of readdirSync(path)) visit(join(path, child), false);
-    } else if (top || accept(name)) out.add(path);
+    } else if (top || accept(name, path)) out.add(path);
   };
   for (const entry of entries) visit(resolve(root, entry), true);
   return [...out].sort();
@@ -302,7 +302,8 @@ function sourceFiles(root, config) {
   return collect(root, config.include, config, (name) => extensions.has(extname(name).slice(1).toLowerCase()) && !NOT_SOURCE.test(name));
 }
 
-// Found when no theme is set: a Tailwind config, or a script or JSON file named like a theme.
+// Found when no theme is set: a Tailwind config, a script or JSON file named like a
+// theme, or the index of a folder named like one (src/theme/index.ts).
 const THEME_NAME = /^(?:tailwind\.config\.(?:[cm]?js|ts)|(?:app|base|default)?[-_.]?(?:theme|colou?rs|palette)\.(?:[cm]?js|tsx?|json)|(?:design[-_]?)?tokens\.json|design[-_]?tokens\.(?:[cm]?js|ts))$/i;
 
 /** The files that are all theme, and whether custom properties in every style file count as theme too. */
@@ -311,10 +312,15 @@ function themeFiles(root, config) {
     for (const entry of config.theme) if (!existsSync(resolve(root, entry))) throw new Error(`theme entry not found: ${entry}`);
     return { auto: false, files: collect(root, config.theme, config, (name) => kindOf(name) !== 'other' || name.endsWith('.json')) };
   }
-  const named = (name) => THEME_NAME.test(name) && !NOT_SOURCE.test(name);
-  return { auto: true, files: collect(root, config.include, config, named).filter((path) => named(basename(path))) };
+  const named = (path) => {
+    const name = basename(path);
+    if (NOT_SOURCE.test(name)) return false;
+    return THEME_NAME.test(name) || (/^index\.(?:[cm]?js|ts)$/.test(name) && THEME_FOLDER.test(basename(dirname(path))));
+  };
+  return { auto: true, files: collect(root, config.include, config, (name, path) => named(path)).filter(named) };
 }
 
+const THEME_FOLDER = /^(?:themes?|colou?rs|palettes?|tokens|design[-_]?tokens)$/i;
 const CUSTOM_PROPERTY = /(?<![\w-])--[\w-]+\s*:[^;{}]*;?/g;
 const isCustomProperty = (name) => /(?:^| )--[\w-]+(?: \[\d+\])?$/.test(name);
 

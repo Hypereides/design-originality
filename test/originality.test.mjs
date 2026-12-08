@@ -132,9 +132,9 @@ test('scans the sample project', () => {
 test('finds the theme of a project with no settings', () => {
   const now = scan(TEMPLATE, loadConfig(TEMPLATE));
   assert.equal(now.theme.auto, true);
-  assert.deepEqual(now.theme.files, ['src/lib/colors.ts', 'tailwind.config.ts', 'src/index.css']);
+  assert.deepEqual(now.theme.files, ['src/lib/colors.ts', 'src/theme/index.ts', 'tailwind.config.ts', 'src/index.css']);
   assert.deepEqual(Object.entries(now.tokens).map(([name, t]) => `${name} ${t.verdict}`), [
-    'chart.sales own', 'chart.visits own',
+    'chart.sales own', 'chart.visits own', `theme.surface ${judgeColour('#f4efe6').verdict}`,
     'theme.extend.colors.brand.500 stock', 'theme.extend.colors.brand.600 stock', 'theme.extend.colors.blue.500 own',
     '@layer base :root --background stock', '@layer base :root --foreground stock', '@layer base :root --primary stock',
     '@layer base .dark --background stock', '@layer base .dark --primary stock',
