@@ -32,8 +32,10 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 export const DEFAULTS = {
   // What to scan, relative to the project root.
   include: ['.'],
-  // Folder names skipped wherever they are. Hidden folders are always skipped.
-  exclude: ['node_modules', 'vendor', 'dist', 'build', 'out', 'coverage', 'android', 'ios', '__tests__', '__mocks__'],
+  // Folder names skipped wherever they are: dependencies, builds, native projects,
+  // tests and tooling scripts. Hidden folders are always skipped.
+  exclude: ['node_modules', 'vendor', 'dist', 'build', 'out', 'coverage', 'storybook-static', 'android', 'ios',
+    '__tests__', '__mocks__', '__fixtures__', 'test', 'tests', 'e2e', 'cypress', 'playwright', 'fixtures', 'scripts'],
   // Markdown is left out: in most projects it's notes for developers, not what
   // people read. Add "md" and "mdx" where the copy lives in Markdown (blogs, docs sites).
   extensions: ['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'vue', 'svelte', 'astro', 'html', 'htm', 'css', 'scss', 'sass', 'less'],
