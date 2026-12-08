@@ -1,0 +1,20 @@
+{
+  "name": "design-originality",
+  "interface": {
+    "displayName": "Design Originality"
+  },
+  "plugins": [
+    {
+      "name": "design-originality",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Design"
+    }
+  ]
+}

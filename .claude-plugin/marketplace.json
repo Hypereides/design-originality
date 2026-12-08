@@ -1,0 +1,17 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "design-originality",
+  "description": "The design-originality plugin.",
+  "owner": {
+    "name": "Panagiotis Polymeros"
+  },
+  "plugins": [
+    {
+      "name": "design-originality",
+      "description": "Keeps an interface from looking like every template and AI-made app: judges colours against stock palettes and finds overused fonts, stock phrases, gradient text, glass and default Tailwind classes.",
+      "source": "./",
+      "category": "design",
+      "homepage": "https://github.com/Hypereides/design-originality"
+    }
+  ]
+}

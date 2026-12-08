@@ -1,0 +1,12 @@
+{
+  "name": "design-originality",
+  "version": "0.3.0",
+  "description": "Keeps an interface from looking like every template and AI-made app: judges colours against stock palettes and finds overused fonts, stock phrases, gradient text, glass and default Tailwind classes.",
+  "author": {
+    "name": "Panagiotis Polymeros"
+  },
+  "homepage": "https://github.com/Hypereides/design-originality",
+  "repository": "https://github.com/Hypereides/design-originality",
+  "license": "MIT",
+  "keywords": ["design", "colour", "color", "palette", "tailwind", "copywriting", "frontend"]
+}
