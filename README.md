@@ -48,6 +48,31 @@ baseline to let a new finding through.
 No settings are needed to start. The theme is found by itself (see `theme` under [Settings](#settings)), and the
 report says where it found it.
 
+## As a plugin for coding agents
+
+This repository is also a plugin for Claude Code and Codex. With it installed, the agent checks colours before it
+proposes them, avoids the overused fonts, stock phrases and template effects while it builds, and runs the report on
+what it changed. Both use the same skill, `skills/originality/SKILL.md`.
+
+Claude Code:
+
+```
+/plugin marketplace add Hypereides/design-originality
+/plugin install design-originality@design-originality
+```
+
+Then it works on its own during UI work, or ask for it: `/design-originality:originality #B4412C #3b82f6` judges
+colours, and with no arguments it reports on the project.
+
+Codex:
+
+```
+codex plugin marketplace add Hypereides/design-originality
+codex plugin add design-originality@design-originality
+```
+
+Then it works on its own during UI work, or ask for the originality skill by name.
+
 `npm link` in this folder gives you an `originality` command instead of `node originality.mjs`.
 
 ## What it measures
@@ -214,6 +239,8 @@ rebuilds every kit palette this way, at the versions it names.
 | `scripts/palettes.sh` | rebuilds the kit palettes from their published packages |
 | `CALIBRATION.md` | what it finds on eleven public projects |
 | `CREDITS.md` | where each stock palette comes from, and its licence |
+| `skills/originality/` | the skill the agent plugins share |
+| `.claude-plugin/`, `.codex-plugin/`, `.agents/plugins/` | the plugin manifests and marketplaces for Claude Code and Codex |
 | `test/` | `npm test`: the CIEDE2000 reference pairs (Sharma, Wu and Dalal 2005), colour parsing, and two sample projects |
 
 ## Licence

@@ -1,0 +1,28 @@
+{
+  "name": "design-originality",
+  "version": "0.3.0",
+  "description": "Keeps an interface from looking like every template and AI-made app: judges colours against stock palettes and finds overused fonts, stock phrases, gradient text, glass and default Tailwind classes.",
+  "author": {
+    "name": "Panagiotis Polymeros"
+  },
+  "homepage": "https://github.com/Hypereides/design-originality",
+  "repository": "https://github.com/Hypereides/design-originality",
+  "license": "MIT",
+  "keywords": ["design", "colour", "color", "palette", "tailwind", "copywriting", "frontend"],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Design Originality",
+    "shortDescription": "Keep a UI from looking stock",
+    "longDescription": "Judges colours against the stock palettes templates and AI tools reach for (Tailwind, shadcn/ui, Radix, Material and more) and finds overused fonts, stock phrases, em dashes, emoji, gradient text, frosted glass and default Tailwind classes, with the file and line of each.",
+    "developerName": "Panagiotis Polymeros",
+    "category": "Design",
+    "capabilities": ["Read"],
+    "websiteURL": "https://github.com/Hypereides/design-originality",
+    "defaultPrompt": [
+      "Check this project for a stock or template look",
+      "Are these colours my own: #B4412C, #3b82f6",
+      "Pick an accent colour that isn't from a stock palette"
+    ],
+    "brandColor": "#5B6E4A"
+  }
+}
