@@ -105,9 +105,38 @@ function oklabToRgb(L, a, b) {
   ].map((c) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055));
 }
 
-/** A CSS colour (hex, rgb, hsl, oklch, oklab) as { hex, alpha }, or null. Named colours and var() aren't read. */
+// The CSS named colours, "name rrggbb" pairs.
+export const NAMED_COLOURS = new Map((
+  'aliceblue f0f8ff antiquewhite faebd7 aqua 00ffff aquamarine 7fffd4 azure f0ffff beige f5f5dc bisque ffe4c4 ' +
+  'black 000000 blanchedalmond ffebcd blue 0000ff blueviolet 8a2be2 brown a52a2a burlywood deb887 cadetblue 5f9ea0 ' +
+  'chartreuse 7fff00 chocolate d2691e coral ff7f50 cornflowerblue 6495ed cornsilk fff8dc crimson dc143c cyan 00ffff ' +
+  'darkblue 00008b darkcyan 008b8b darkgoldenrod b8860b darkgray a9a9a9 darkgreen 006400 darkgrey a9a9a9 ' +
+  'darkkhaki bdb76b darkmagenta 8b008b darkolivegreen 556b2f darkorange ff8c00 darkorchid 9932cc darkred 8b0000 ' +
+  'darksalmon e9967a darkseagreen 8fbc8f darkslateblue 483d8b darkslategray 2f4f4f darkslategrey 2f4f4f ' +
+  'darkturquoise 00ced1 darkviolet 9400d3 deeppink ff1493 deepskyblue 00bfff dimgray 696969 dimgrey 696969 ' +
+  'dodgerblue 1e90ff firebrick b22222 floralwhite fffaf0 forestgreen 228b22 fuchsia ff00ff gainsboro dcdcdc ' +
+  'ghostwhite f8f8ff gold ffd700 goldenrod daa520 gray 808080 green 008000 greenyellow adff2f grey 808080 ' +
+  'honeydew f0fff0 hotpink ff69b4 indianred cd5c5c indigo 4b0082 ivory fffff0 khaki f0e68c lavender e6e6fa ' +
+  'lavenderblush fff0f5 lawngreen 7cfc00 lemonchiffon fffacd lightblue add8e6 lightcoral f08080 lightcyan e0ffff ' +
+  'lightgoldenrodyellow fafad2 lightgray d3d3d3 lightgreen 90ee90 lightgrey d3d3d3 lightpink ffb6c1 ' +
+  'lightsalmon ffa07a lightseagreen 20b2aa lightskyblue 87cefa lightslategray 778899 lightslategrey 778899 ' +
+  'lightsteelblue b0c4de lightyellow ffffe0 lime 00ff00 limegreen 32cd32 linen faf0e6 magenta ff00ff maroon 800000 ' +
+  'mediumaquamarine 66cdaa mediumblue 0000cd mediumorchid ba55d3 mediumpurple 9370db mediumseagreen 3cb371 ' +
+  'mediumslateblue 7b68ee mediumspringgreen 00fa9a mediumturquoise 48d1cc mediumvioletred c71585 ' +
+  'midnightblue 191970 mintcream f5fffa mistyrose ffe4e1 moccasin ffe4b5 navajowhite ffdead navy 000080 ' +
+  'oldlace fdf5e6 olive 808000 olivedrab 6b8e23 orange ffa500 orangered ff4500 orchid da70d6 palegoldenrod eee8aa ' +
+  'palegreen 98fb98 paleturquoise afeeee palevioletred db7093 papayawhip ffefd5 peachpuff ffdab9 peru cd853f ' +
+  'pink ffc0cb plum dda0dd powderblue b0e0e6 purple 800080 rebeccapurple 663399 red ff0000 rosybrown bc8f8f ' +
+  'royalblue 4169e1 saddlebrown 8b4513 salmon fa8072 sandybrown f4a460 seagreen 2e8b57 seashell fff5ee ' +
+  'sienna a0522d silver c0c0c0 skyblue 87ceeb slateblue 6a5acd slategray 708090 slategrey 708090 snow fffafa ' +
+  'springgreen 00ff7f steelblue 4682b4 tan d2b48c teal 008080 thistle d8bfd8 tomato ff6347 turquoise 40e0d0 ' +
+  'violet ee82ee wheat f5deb3 white ffffff whitesmoke f5f5f5 yellow ffff00 yellowgreen 9acd32'
+).trim().split(' ').reduce((pairs, word, i, words) => (i % 2 ? pairs : [...pairs, [word, `#${words[i + 1]}`]]), []));
+
+/** A CSS colour (hex, rgb, hsl, oklch, oklab or a name) as { hex, alpha }, or null. var() isn't read. */
 export function parseColour(value) {
   const text = String(value).trim().toLowerCase();
+  if (NAMED_COLOURS.has(text)) return { hex: NAMED_COLOURS.get(text), alpha: 1 };
   const hex = text.match(/^#([0-9a-f]{3,8})$/);
   if (hex) {
     const h = hex[1];
@@ -264,10 +293,32 @@ function themeFiles(root, config) {
 // so "&#123;" and "#12345" aren't colours.
 const COLOUR_SRC = String.raw`#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})\b|\b(?:rgba?|hsla?|oklch|oklab)\([^()'"\x60]*\)`;
 const COLOUR_RE = new RegExp(String.raw`(?<![\w&])(?:${COLOUR_SRC})`, 'g');
+const NAMED_SRC = [...NAMED_COLOURS.keys()].join('|');
+// A name is only a colour where a colour goes: a colour property in CSS (also in
+// inline styles and CSS-in-JS), a colour key in a style object, a colour attribute.
+const CSS_COLOUR_PROPERTY = String.raw`(?:background-)?color|background|border(?:-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?)?(?:-color)?|outline(?:-color)?|fill|stroke|(?:text-decoration|caret|accent|column-rule|stop|flood|lighting)-color|(?:box|text)-shadow`;
+const NAMED_IN_CSS = new RegExp(String.raw`(?:^|[{;\s"'\x60])(?:${CSS_COLOUR_PROPERTY})\s*:\s*(?!['"\x60])([^;{}'"\x60\n]*)`, 'gim');
+const NAMED_WORD = new RegExp(String.raw`(?<![-\w$.#])(?:${NAMED_SRC})(?![-\w.(])`, 'gi');
+const NAMED_IN_SCRIPT = new RegExp(String.raw`\b(?:[a-z]*[cC]olor|background|fill|stroke)\s*[:=]\s*\{?\s*['"\x60](${NAMED_SRC})['"\x60]`, 'g');
+const NAMED_PROPERTY = new RegExp(String.raw`(?<![\w-])--[\w-]+\s*:\s*(${NAMED_SRC})\s*(?=[;}\n]|$)`, 'gi');
+// shadcn and Tailwind 3 themes keep HSL without the function: --primary: 222.2 47.4% 11.2%;
+const BARE_HSL = String.raw`-?[\d.]+(?:deg)?\s+[\d.]+%\s+[\d.]+%(?:\s*\/\s*[\d.]+%?)?`;
+const BARE_HSL_PROPERTY = new RegExp(String.raw`(?<![\w-])--[\w-]+\s*:\s*(${BARE_HSL})\s*(?=[;}\n]|$)`, 'g');
+
+/** Every colour typed into a file: functions and hex anywhere, names where a colour goes, bare HSL custom properties. */
+function coloursIn(src) {
+  const out = src.match(COLOUR_RE) || [];
+  for (const [, value] of src.matchAll(NAMED_IN_CSS)) out.push(...(value.replace(/\b(?:var|url)\([^)]*\)/g, '').match(NAMED_WORD) || []));
+  for (const [, name] of src.matchAll(NAMED_IN_SCRIPT)) out.push(name);
+  for (const [, name] of src.matchAll(NAMED_PROPERTY)) out.push(name);
+  for (const [, value] of src.matchAll(BARE_HSL_PROPERTY)) out.push(`hsl(${value})`);
+  return out;
+}
 
 /** Theme colours in a script: `name: '#hex'` inside nested objects and lists, named by their path. */
 function scriptTokens(src) {
-  const quoted = `'(?:${COLOUR_SRC})'|"(?:${COLOUR_SRC})"|\`(?:${COLOUR_SRC})\``;
+  const colour = `${COLOUR_SRC}|${NAMED_SRC}`;
+  const quoted = `'(?:${colour})'|"(?:${colour})"|\`(?:${colour})\``;
   const re = new RegExp(String.raw`(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|([\w$]+|'[^'\n]*'|"[^"\n]*")\s*[:=]\s*([{[]|${quoted})|(${quoted})|([{[])|([}\]])`, 'g');
   const out = [], stack = [], unnamed = new Map();
   for (const m of src.matchAll(re)) {
@@ -296,7 +347,7 @@ function styleTokens(src) {
     const m = buffer.match(/^\s*([$@]?[\w-]+)\s*:\s*([\s\S]+?)\s*$/);
     buffer = '';
     if (!m) return;
-    const colours = m[2].match(COLOUR_RE) || [];
+    const colours = coloursIn(`${m[1]}: ${m[2]};`);
     colours.forEach((value, i) => out.push({ name: [...stack, m[1]].join(' ') + (colours.length > 1 ? ` [${i + 1}]` : ''), value }));
   };
   for (const ch of src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')) {
@@ -482,7 +533,7 @@ export function scan(root = process.cwd(), config = loadConfig(root)) {
     if (kind === 'prose') continue; // the rest is about the interface, not docs about it
     // The theme files are the theme itself, not colours typed in.
     if (!themes.has(path)) {
-      const colours = src.match(COLOUR_RE) || [];
+      const colours = coloursIn(src);
       if (colours.length) literalFiles += 1;
       literals += colours.length;
       for (const value of colours) {
@@ -642,7 +693,7 @@ function main(args) {
       const j = judgeColour(colour, config);
       if (!j) {
         unreadable += 1;
-        console.log(`${colour}  not a colour this reads (hex, rgb, hsl, oklch, oklab)`);
+        console.log(`${colour}  not a colour this reads (hex, rgb, hsl, oklch, oklab, a CSS name)`);
         continue;
       }
       const label = colour.startsWith('#') ? j.hex : `${colour} = ${j.hex}`;

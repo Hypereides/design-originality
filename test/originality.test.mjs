@@ -46,7 +46,8 @@ test('reads the CSS colour forms and nothing else', () => {
   assert.equal(toHex('oklch(63.7% 0.237 25.331)'), '#fb2c36');
   assert.equal(parseColour('#0008').alpha, 0x88 / 255);
   assert.equal(parseColour('rgba(0, 0, 0, 0.2)').alpha, 0.2);
-  for (const not of ['blue', 'var(--x)', '#12345', 'rgb(1 2)', 'rgb(a b c)']) assert.equal(toHex(not), null, not);
+  assert.equal(toHex('RebeccaPurple'), '#663399');
+  for (const not of ['bleu', 'transparent', 'currentColor', 'var(--x)', '#12345', 'rgb(1 2)', 'rgb(a b c)']) assert.equal(toHex(not), null, not);
 });
 
 test('Lab of white and black', () => {
@@ -62,7 +63,7 @@ test('judges stock, near and own colours', () => {
   assert.match(blue.nearest, /^Tailwind 3 blue-500/);
   assert.equal(judgeColour('rgb(180 65 44)').verdict, 'near');
   assert.equal(judgeColour('#8a5a3c').verdict, 'own');
-  assert.equal(judgeColour('blue'), null);
+  assert.equal(judgeColour('bleu'), null);
 });
 
 test('whites and neutral darks have their own bar', () => {
@@ -78,18 +79,21 @@ test('scans the sample project', () => {
   const tokens = Object.fromEntries(Object.entries(now.tokens).map(([name, t]) => [name, t.verdict]));
   assert.deepEqual(Object.keys(tokens), [
     'palette.background', 'palette.accent', 'palette.ink', 'palette.warn', 'palette.chart[1]', 'palette.chart[2]',
-    ':root --page', ':root --brand', '@media (prefers-color-scheme: dark) :root --page',
+    ':root --page', ':root --brand', ':root --mark', ':root --muted', '@media (prefers-color-scheme: dark) :root --page',
   ]);
+  assert.equal(now.tokens[':root --mark'].hex, '#663399');
+  assert.equal(now.tokens[':root --muted'].hex, toHex('hsl(30 12% 40%)'));
   assert.equal(tokens['palette.accent'], 'stock');
   assert.equal(now.tokens['palette.warn'].hex, '#d65a31');
   assert.match(now.tokens[':root --brand'].nearest, /^Tailwind 4 blue-500/);
 
-  // #ef4444 in Home.tsx; #000, #fff and a translucent shadow in site.css. The theme
-  // files, the test file and the vendor folder don't count, and only #ef4444 is
-  // judged: black, white and translucent colours are everyone's.
-  assert.equal(now.colours.literals, 4);
+  // #ef4444 in Home.tsx; in site.css #000, #fff, a translucent shadow, tomato,
+  // black and white by name and a bare HSL custom property. The theme files, the
+  // test file and the vendor folder don't count, and black, white and translucent
+  // colours are counted but not judged: everyone's. Stock: #ef4444 and the HSL one.
+  assert.equal(now.colours.literals, 8);
   assert.equal(now.colours.files, 2);
-  assert.equal(now.colours.stockLiterals, 1);
+  assert.equal(now.colours.stockLiterals, 2);
   assert.equal(now.colours.tailwindClasses, 1);
 
   // Fraunces twice (site.css and the NUMBER_FONT constant); Poppins from the Tailwind config.
@@ -132,12 +136,12 @@ test('new theme colours must be their own, unless kept on purpose', () => {
 });
 
 test('command line: --colours', () => {
-  const out = run('--colours', '#3b82f6, rgb(180 65 44) blue');
+  const out = run('--colours', '#3b82f6, rgb(180 65 44) bleu');
   assert.equal(out.status, 1); // one of them isn't a colour
   const lines = out.stdout.trim().split('\n');
   assert.match(lines[0], /^#3b82f6 {2}stock {2}ΔE {4}0 from Tailwind 3 blue-500/);
   assert.match(lines[1], /^rgb\(180 65 44\) = #b4412c {2}near /);
-  assert.match(lines[2], /^blue {2}not a colour/);
+  assert.match(lines[2], /^bleu {2}not a colour/);
   assert.equal(run('--colours', '#8a5a3c').status, 0);
 });
 
